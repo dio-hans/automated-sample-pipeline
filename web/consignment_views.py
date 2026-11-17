@@ -982,3 +982,69 @@ class ConsignmentBranchReturnView(RoleRequiredMixin, View):
                 messages.error(request, 'Enter a valid release, location and quantity.')
 
         return redirect('consignment_branch_detail', pk=pk, branch_pk=branch_pk)
+
+
+# Add to consignment_views.py
+
+class ConsignmentBranchFinancialView(RoleRequiredMixin, View):
+    """
+    Dedicated Financial Account page for a supermarket branch:
+    Shows invoices, payments, outstanding balances, and financial history.
+    """
+    allowed_roles = READ_ROLES
+    template_name = 'consignments/branch_financial_account.html'
+
+    def get(self, request, pk, branch_pk):
+        branch = _branch(pk, branch_pk)
+        releases = list(
+            PackRelease.objects.filter(branch=branch, purpose='display')
+            .select_related('product', 'company')
+            .prefetch_related('payments', 'returns', 'price_adjustments')
+            .order_by('-released_at')
+        )
+        invoices = ConsignmentInvoice.objects.filter(audit__branch=branch).select_related('audit').order_by('-issued_at')
+        
+        total_billed = sum((r.net_amount_due for r in releases), Decimal('0.00'))
+        total_paid = sum((r.total_amount_paid for r in releases), Decimal('0.00'))
+        total_outstanding = sum((r.outstanding_balance for r in releases), Decimal('0.00'))
+
+        return render(request, self.template_name, {
+            'company': branch.company,
+            'branch': branch,
+            'releases': releases,
+            'invoices': invoices,
+            'total_billed': total_billed,
+            'total_paid': total_paid,
+            'total_outstanding': total_outstanding,
+            'can_edit': _has_role(request.user, FIELD_ROLES),
+        })
+
+
+class ConsignmentBranchPhysicalStockView(RoleRequiredMixin, View):
+    """
+    Dedicated Physical Stock page for a supermarket branch:
+    Shows deliveries, stock sold, remaining stock, returns, transfers, and audits.
+    """
+    allowed_roles = READ_ROLES
+    template_name = 'consignments/branch_physical_stock.html'
+
+    def get(self, request, pk, branch_pk):
+        branch = _branch(pk, branch_pk)
+        inventories = list(
+            ConsignmentInventory.objects.filter(branch=branch)
+            .select_related('product__blend', 'product__pack_size')
+            .order_by('product__blend__name', 'product__pack_size__grams')
+        )
+        stock_movements = BranchStockLedger.objects.filter(branch=branch).select_related('product', 'created_by', 'audit', 'release').order_by('-created_at')[:50]
+        audits = StockAudit.objects.filter(branch=branch).select_related('audited_by', 'approved_by').order_by('-audit_date')
+
+        return render(request, self.template_name, {
+            'company': branch.company,
+            'branch': branch,
+            'inventories': inventories,
+            'stock_movements': stock_movements,
+            'audits': audits,
+            'total_on_hand': sum(i.total_consignment_stock for i in inventories),
+            'can_edit': _has_role(request.user, FIELD_ROLES),
+            'can_manager': _has_role(request.user, MANAGER_ROLES),
+        })

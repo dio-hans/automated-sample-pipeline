@@ -346,4 +346,20 @@ path(
 ),
 path("sales/transfers/new/", views.process_stock_transfer, name="stock_transfer_create"),
 
+
+# supermakets new functionalities
+# urls.py (example structure for supermarket profiles)
+    # Existing supermarket profile
+    # In your urls.py (consignment/branch routing)
+    path('companies/<int:pk>/branches/<int:branch_pk>/finances/', ConsignmentBranchFinancialView.as_view(), name='consignment_branch_finances'),
+    path('companies/<int:pk>/branches/<int:branch_pk>/stock/', ConsignmentBranchPhysicalStockView.as_view(), name='consignment_branch_stock'),
+    path('supermarkets/<int:supermarket_id>/', views.SupermarketProfileView.as_view(), name='supermarket_profile'),
+    
+    # NEW: Separate Financial Account page
+    path('supermarkets/<int:supermarket_id>/finances/', views.SupermarketFinancialAccountView.as_view(), name='supermarket_financial_account'),
+    
+    # NEW: Separate Physical Stock page
+    path('supermarkets/<int:supermarket_id>/stock/', views.SupermarketPhysicalStockView.as_view(), name='supermarket_physical_stock'),
+
+
 ]
