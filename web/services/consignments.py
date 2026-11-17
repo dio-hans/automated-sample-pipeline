@@ -81,7 +81,17 @@ def _unbilled_release_quantity(release):
     ).aggregate(total=Sum('quantity'))['total'] or 0)
     if written_off < 0:
         raise ValidationError(f'Display release #{release.pk} has invalid positive shrinkage entries.')
-    available = release.packs_out - release.billable_packs - approved - pending - written_off
+    if release.is_stock_transfer:
+    # Transfer-received stock is physically consumed by approved audits, but is
+    # not billed to the branch company a second time. Allocations record how
+    # many transfer-received units have already been sold.
+        consumed = release.consignment_audit_allocations.aggregate(
+            total=Sum("quantity")
+        )["total"] or 0
+    else:
+        consumed = release.billable_packs
+
+    available = release.packs_out - consumed - approved - pending - written_off
     if available < 0:
         raise ValidationError(
             f'Display release #{release.pk} has more billed/returned/written-off packs '
@@ -240,6 +250,7 @@ def approve_branch_audit(*, audit_id, manager):
         releases = list(PackRelease.objects.select_for_update().filter(
             branch=branch, product=item.product, purpose='display'
         ).prefetch_related('returns').order_by('released_at', 'pk'))
+        transferred_sales = 0
         for release in releases:
             if release.returns.filter(status='pending_approval').exists():
                 raise ValidationError(
@@ -265,11 +276,30 @@ def approve_branch_audit(*, audit_id, manager):
                 )
             allocated = min(unbilled, remaining)
             ConsignmentAuditAllocation.objects.create(
-                audit_item=item, release=release, quantity=allocated,
+                audit_item=item,
+                release=release,
+                quantity=allocated,
                 unit_price=release.selling_price,
             )
-            release.billable_packs += allocated
-            release.save(update_fields=['billable_packs'])
+
+            if release.is_stock_transfer:
+                # Physical sale recorded; original source account remains financially
+                # responsible, so do not invoice the receiving branch company again.
+                transferred_sales += allocated
+                billable_sales = delta['sold'] - transferred_sales
+                billable_amount = billable_sales * item.selling_price
+                # Before approval the pending snapshot values all physical sales. Once approved,
+                # persist only the amount that is invoiceable after excluding transferred stock.
+                # quantity_sold remains the true physical sales quantity.
+                StockAuditItem.objects.filter(pk=item.pk).update(
+                    calculated_amount_due=billable_amount
+                )
+                item.calculated_amount_due = billable_amount
+
+            else:
+                release.billable_packs += allocated
+                release.save(update_fields=['billable_packs'])
+
             remaining -= allocated
         if remaining:
             raise ValidationError(

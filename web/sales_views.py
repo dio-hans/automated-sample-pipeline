@@ -936,6 +936,7 @@ class SalesStockView(RoleRequiredMixin, ListView):
 
 
 
+
 class CashierQueueView(RoleRequiredMixin, ListView):
     allowed_roles = (
         User.Role.CASHIER,
@@ -944,13 +945,13 @@ class CashierQueueView(RoleRequiredMixin, ListView):
     )
 
     template_name = "pipeline/order_queue.html"
-    context_object_name = "orders"  # Grouped by Order (StockRequest) instead of single releases
+    context_object_name = "orders"
 
     def get_queryset(self):
         from .utils.util import apply_date_filters
 
         # ---------------------------------------------------------
-        # BASE QUERYSET: Stock Requests for Sales
+        # 1. STOCK REQUESTS FOR SALES
         # ---------------------------------------------------------
         qs = (
             StockRequest.objects.filter(purpose="sale")
@@ -983,9 +984,6 @@ class CashierQueueView(RoleRequiredMixin, ListView):
             .order_by("-requested_at")
         )
 
-        # ---------------------------------------------------------
-        # DATE FILTER
-        # ---------------------------------------------------------
         qs, preset, today, start, end = apply_date_filters(
             self.request,
             qs,
@@ -994,51 +992,54 @@ class CashierQueueView(RoleRequiredMixin, ListView):
 
         self._preset = preset
 
-        # ---------------------------------------------------------
-        # ORDER QUEUE FILTERING
-        # Only keep orders that have active releases with money outstanding.
-        # ---------------------------------------------------------
         orders = []
+
+        # ---------------------------------------------------------
+        # 2. BUILD NORMAL ORDER CARDS
+        # ---------------------------------------------------------
         for order in qs:
             releases = []
+            bulk_sales = []
+
             total_value = Decimal("0.00")
             total_paid = Decimal("0.00")
             total_outstanding = Decimal("0.00")
             total_issued = 0
             total_bulk_issued = Decimal("0.00")
             total_remaining = 0
-            bulk_sales = []
 
-            # Aggregate across all items and releases under this single order card
             for item in order.items.all():
                 total_remaining += item.outstanding_quantity
+
                 for release in item.releases.all():
                     total_issued += release.packs_out
-                    total_value += release.gross_amount
+                    total_value += release.gross_amount or Decimal("0.00")
                     total_paid += release.total_amount_paid
+
                     release_outstanding = release.outstanding_balance
                     total_outstanding += release_outstanding
-                    
-                    # 🎯 FIX: Only append releases that have an active outstanding balance
+
                     if release_outstanding > Decimal("0.00"):
                         releases.append(release)
 
             for item in order.bulk_items.all():
                 total_remaining += item.outstanding_quantity
+
                 for sale in item.sales.all():
                     total_bulk_issued += sale.kg_sold
                     total_value += sale.total_amount_due
                     total_paid += sale.total_amount_paid
+
                     sale_outstanding = sale.outstanding_balance
                     total_outstanding += sale_outstanding
+
                     if sale_outstanding > Decimal("0.00"):
                         bulk_sales.append(sale)
 
-            # Keep order in queue if balance remains
+            # Fully settled orders do not appear in the queue.
             if total_outstanding <= Decimal("0.00"):
                 continue
 
-            # Attach transient values used only by the template.
             order.queue_releases = releases
             order.queue_bulk_sales = bulk_sales
             order.total_value = total_value
@@ -1047,17 +1048,101 @@ class CashierQueueView(RoleRequiredMixin, ListView):
             order.total_issued = total_issued
             order.total_bulk_issued = total_bulk_issued
             order.total_remaining = total_remaining
+
+            order.is_stock_transfer = False
+            order.payment_url_name = "record_order_payment"
+            order.payment_url_id = order.pk
+
             orders.append(order)
+
+        # ---------------------------------------------------------
+        # 3. STANDALONE STOCK TRANSFER RECEIPTS
+        # ---------------------------------------------------------
+        transfer_qs = (
+            PackRelease.objects
+            .filter(
+                stock_transfer_item__isnull=False,
+                stock_transfer_item__transfer__is_posted=True,
+            )
+            .select_related(
+                "released_to",
+                "created_by",
+                "company",
+                "product__blend",
+                "product__pack_size",
+                "stock_transfer_item",
+                "stock_transfer_item__transfer",
+            )
+            .prefetch_related(
+                "returns",
+                "settlements",
+                "payments",
+            )
+            .order_by("-released_at")
+        )
+
+        transfer_qs, _, _, _, _ = apply_date_filters(
+            self.request,
+            transfer_qs,
+            "released_at",
+        )
+
+        class TransferOrderWrapper:
+            def __init__(self, release):
+                self.pk = release.pk
+                self.short_number = (
+                    f"TR-{release.stock_transfer_item.transfer_id}"
+                )
+
+                self.requested_at = release.released_at
+                self.account_holder = release.released_to
+                self.company = release.company
+                self.requested_by = release.created_by
+
+                self.is_stock_transfer = True
+                self.payment_url_name = "record_order_payment"
+                self.payment_url_id = release.pk
+
+                self.queue_releases = [release]
+                self.queue_bulk_sales = []
+
+                self.total_value = (
+                    release.stock_transfer_item.total_value
+                    or Decimal("0.00")
+                )
+                self.total_paid = release.total_amount_paid
+                self.total_outstanding = release.outstanding_balance
+
+                self.total_issued = release.packs_out
+                self.total_bulk_issued = Decimal("0.00")
+                self.total_remaining = release.packs_outstanding
+
+        for release in transfer_qs:
+            if (
+                release.outstanding_balance > Decimal("0.00")
+                and release.released_to
+            ):
+                orders.append(TransferOrderWrapper(release))
+
+        # ---------------------------------------------------------
+        # 4. SORT ALL QUEUE CARDS BY DATE
+        # ---------------------------------------------------------
+        orders.sort(
+            key=lambda order: order.requested_at,
+            reverse=True,
+        )
 
         return orders
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+
         context["preset"] = getattr(
             self,
             "_preset",
             "this_month",
         )
+
         return context
 
 class CashierClearanceView(RoleRequiredMixin, View):

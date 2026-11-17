@@ -1,65 +1,35 @@
-from platform import release
-
-from django.utils.decorators import method_decorator
+import uuid
 from datetime import datetime, time, timezone
-from django import forms
-from django.db.models import F, Prefetch, Q, DecimalField, ExpressionWrapper
-from django.db.models.aggregates import Sum
-from django.forms.formsets import formset_factory
-from django.utils import timezone
-from django.contrib import messages
-
-from .services.reporting.export import pdf_bytes
-
-from .services.reporting.finance import get_finance_report
-from .services.reporting.executive import get_executive_report
-from .services.reporting.operations import get_operations_report
-from .services.reporting.sales import get_sales_control_report, get_sales_report
-from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError, PermissionDenied
-from django.shortcuts import get_object_or_404, redirect
-from django.views.decorators.http import require_POST
-
-from .services.reporting.consumption import _decimal, get_stock_consumption_report
-from .services.reporting.periods import resolve_report_period
-
-from .services.internal_stock import ZERO, create_internal_stock_issue
-
-from .services.inventory import cache_packaged_inventory_totals, set_packaged_stock_count, reset_packaged_stock_to_zero
-
-
-from .sales_workflow import (
-    approve_existing_pack_return,
-    fulfill_request_item,
-    record_installment_payment,
-    record_bulk_sale_payment,
-)
-from .models import AccountHolder, Blend, InternalAccount, InternalStockIssue, InternalStockIssueItem, PackSize, PaymentReceipt, StockRequest, PackagedProduct, StockRequestItem, StockStage, CoffeeBatchSale, StockTransfer, StockTransferItem
 from decimal import Decimal, InvalidOperation
-from .services.processing import complete_roasting, complete_sorting
-from django.views.generic import TemplateView
-from .models import CoffeeStock, PackagedInventory, RoastedSackSale
-from .models import CoffeeBatchSale
+from django.contrib.contenttypes.fields import GenericForeignKey
+from .models import CompanyBranch
+from .services.stock_transfers import get_account_stock_summary
+from django import forms
 from django.contrib import messages
 from django.contrib.auth import login, logout
-from django.core.exceptions import ValidationError
-from .services.packaging import complete_packaging_run, execute_pack_return, start_packaging_run
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
+from django.db.models import DecimalField, ExpressionWrapper, F, Prefetch, Q
+from django.db.models.aggregates import Sum
+from django.forms.formsets import formset_factory
 from django.http import HttpResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse_lazy
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.http import require_POST
 from django.views.generic import (
     CreateView,
     DeleteView,
     DetailView,
     FormView,
     ListView,
+    TemplateView,
     UpdateView,
     View,
 )
-# Adjust this import to match wh
-# ere your mixin resides
-from .models import PackagedStockAdjustment
+
 from .forms import (
     CoffeeStockForm,
     CoffeeStockIntakeForm,
@@ -69,28 +39,54 @@ from .forms import (
     PackagedProductBulkForm,
     PackagedProductFormSet,
     PackagingRunForm,
-    PackReleaseForm,
     PackagingRunStartForm,
+    PackReleaseForm,
     SampleForm,
     UserLoginForm,
     UserRegistrationForm,
 )
+
+# Adjust this import to match wh
+# ere your mixin resides
 from .models import (
+    AccountHolder,
+    Blend,
+    CoffeeBatchSale,
+    CoffeeStock,
     CoffeeVariety,
     Company,
     Contract,
     Followup,
+    InternalAccount,
+    InternalStockIssue,
+    InternalStockIssueItem,
+    PackagedInventory,
     PackagedProduct,
+    PackagedStockAdjustment,
     PackagingRun,
     PackRelease,
     PackReturn,
+    PackSize,
+    PaymentReceipt,
     ProcessingRun,
+    RoastedSackSale,
     Sample,
     StockMovement,
     StockRequest,
+    StockRequestItem,
+    StockStage,
+    StockTransfer,
+    StockTransferItem,
     User,
 )
 from .permissions import RoleRequiredMixin
+from .sales_forms import AccountHolderForm, PackReturnForm
+from .sales_workflow import (
+    approve_existing_pack_return,
+    fulfill_request_item,
+    record_bulk_sale_payment,
+    record_installment_payment,
+)
 from .services.followup import (
     convert_to_contract,
     create_followup_for_sample,
@@ -98,21 +94,37 @@ from .services.followup import (
     mark_guide_sent,
 )
 from .services.intake import record_intake
+from .services.internal_stock import ZERO, create_internal_stock_issue
 from .services.inventory import (
     cache_packaged_inventory_totals,
     get_stage_inventory,
     get_stock_rows_with_cached_inventory,
+    reset_packaged_stock_to_zero,
+    set_packaged_stock_count,
 )
 from .services.packaging import (
+    complete_packaging_run,
     execute_pack_release,
     execute_pack_return,
     execute_packaging_run,
+    start_packaging_run,
 )
 from .services.processing import (
-    issue_for_processing, complete_grinding, complete_sorting
+    complete_grinding,
+    complete_roasting,
+    complete_sorting,
+    issue_for_processing,
 )
+from .services.reporting.consumption import _decimal, get_stock_consumption_report
+from .services.reporting.executive import get_executive_report
+from .services.reporting.export import pdf_bytes
+from .services.reporting.finance import get_finance_report
+from .services.reporting.operations import get_operations_report
+from .services.reporting.periods import resolve_report_period
+from .services.reporting.sales import get_sales_control_report, get_sales_report
+from .services.stock_transfers import execute_stock_transfer
 from .utils.util import apply_date_filters
-from .sales_forms import AccountHolderForm, PackReturnForm
+
 
 def redirect_user_by_role(user):
     """Send each authenticated user to the workspace for their role."""
@@ -1859,7 +1871,7 @@ def redirect_after_return_submission(user):
     elif role == User.Role.ADMIN:
         return redirect("admin_dashboard")
     elif role == User.Role.ACCOUNTS:
-        return redirect("admin_dashboard")  # or "credit_control_ledger"
+        return redirect("admin_dashboard")  # or "credt_control_ledger"
     elif role == User.Role.MANAGER:
         return redirect("inventory_dashboard")
     
@@ -2199,6 +2211,7 @@ class CashLedgerListView(RoleRequiredMixin, ListView):
         total_value_issued = sum(
             release.gross_amount
             for release in all_records
+            if not release.is_stock_transfer
         )
 
         # All payments collected
@@ -2275,6 +2288,7 @@ from django.utils.decorators import method_decorator
 from django.views.generic import ListView
 
 
+
 @method_decorator(login_required, name="dispatch")
 class CreditControlLedgerView(RoleRequiredMixin, ListView):
     model = PackRelease
@@ -2300,7 +2314,7 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
             .order_by("-released_at")
         )
 
-        # Choose which credit category to display (defaults to "all")
+        # Select credit category.
         self._release_filter = self.request.GET.get(
             "release_type",
             "all",
@@ -2313,7 +2327,7 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
         }:
             self._release_filter = "all"
 
-        # Apply the existing date filters.
+        # Apply date filters.
         qs, preset, today, start, end = apply_date_filters(
             self.request,
             qs,
@@ -2323,37 +2337,32 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
         self._preset = preset
         self._start = start
         self._end = end
-        
+
         self._view_scope = self.request.GET.get("scope", "all")
 
-        # Separate consignment
-        #  releases from regular releases.
+        # Separate consignment releases from regular releases.
         if self._release_filter == "consignments":
-            # For consignments, ONLY show records where stock has actually been billed (billable_packs > 0)
-            qs = qs.filter(purpose="display", billable_packs__gt=0)
+            qs = qs.filter(
+                purpose="display",
+                billable_packs__gt=0,
+            )
 
         elif self._release_filter == "regular":
             qs = qs.exclude(purpose="display")
 
         elif self._release_filter == "all":
-            # 🎯 FIX: For "All Credit", exclude display releases that haven't been audited/billed yet
+            # Exclude unbilled display releases from the credit ledger.
             qs = qs.exclude(
                 Q(purpose="display") & Q(billable_packs=0)
             )
 
-        # Only filter out fully settled balances if explicitly requested as "active"
-        if self._view_scope == "active":
-            return [
-                release
-                for release in qs
-                if getattr(
-                    release,
-                    "outstanding_balance",
-                    Decimal("0.00"),
-                ) > Decimal("0.00")
-            ]
-
-        return qs
+        # Only outstanding credit records belong in this ledger.
+        # This applies regardless of whether scope is "all" or "active".
+        return [
+            release
+            for release in qs
+            if release.outstanding_balance > Decimal("0.00")
+        ]
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -2363,18 +2372,28 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
             "_release_filter",
             "all",
         )
-        view_scope = getattr(self, "_view_scope", "all")
+
+        view_scope = getattr(
+            self,
+            "_view_scope",
+            "all",
+        )
 
         # --------------------------------------------------
         # 1. TOTAL VALUE DISPATCHED IN THE SELECTED PERIOD
         # --------------------------------------------------
+
+        # Stock transfer receipts are excluded here.
+        # A transfer changes who holds the receivable;
+        # it does not create a second sale.
         dispatched_qs, preset, today, start, end = apply_date_filters(
             self.request,
-            PackRelease.objects.all(),
+            PackRelease.objects.filter(
+                is_stock_transfer=False,
+            ),
             "released_at",
         )
 
-        # Apply the same category filter used by the table.
         if release_filter == "consignments":
             dispatched_qs = dispatched_qs.filter(
                 purpose="display",
@@ -2385,17 +2404,21 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
                 purpose="display",
             )
 
-        # Calculate value based on net physical packs out (packs_out - approved returns)
-        # Keeps unbilled consignments included while correctly omitting returned stock.
+        # Calculate value using net physical packs delivered.
         total_value_issued = sum(
-            (Decimal(release.net_packs_delivered) * release.selling_price for release in dispatched_qs),
-            Decimal("0.00")
+            (
+                Decimal(release.net_packs_delivered)
+                * Decimal(release.selling_price or 0)
+                for release in dispatched_qs
+            ),
+            Decimal("0.00"),
         )
 
         # Bulk sales belong in Regular or All, not Consignments.
         bulk_sales = []
 
         if release_filter != "consignments":
+
             bulk_dispatched_qs, _, _, _, _ = apply_date_filters(
                 self.request,
                 CoffeeBatchSale.objects.all(),
@@ -2430,16 +2453,17 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
                 .prefetch_related("payments")
             )
 
-            bulk_sales = list(bulk_sales_qs)
+            # Fully cleared bulk sales must not appear either.
+            bulk_sales = [
+                sale
+                for sale in bulk_sales_qs
+                if sale.outstanding_balance > Decimal("0.00")
+            ]
 
-            if view_scope == "active":
-                bulk_sales = [
-                    sale
-                    for sale in bulk_sales
-                    if sale.outstanding_balance > Decimal("0.00")
-                ]
+        # --------------------------------------------------
+        # 2. COMBINE PACKAGED AND BULK LEDGER ROWS
+        # --------------------------------------------------
 
-        # Combine packaged and bulk transactions for the table.
         ledger_rows = [
             {
                 "kind": "packaged",
@@ -2464,9 +2488,11 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
         )
 
         # --------------------------------------------------
-        # 2. PAYMENTS COLLECTED IN THE SELECTED PERIOD
+        # 3. PAYMENTS COLLECTED IN THE SELECTED PERIOD
         # --------------------------------------------------
 
+        # Keep historical collections, including payments
+        # attached to stock-transfer receipts.
         payments_qs, _, _, _, _ = apply_date_filters(
             self.request,
             PaymentReceipt.objects.all(),
@@ -2474,14 +2500,11 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
         )
 
         if release_filter == "consignments":
-            # Only receipts associated with consignment releases.
             payments_qs = payments_qs.filter(
                 release__purpose="display",
             )
 
         elif release_filter == "regular":
-            # Regular releases, bulk-sale receipts, and receipts
-            # without a packaged release association.
             payments_qs = payments_qs.filter(
                 Q(release__isnull=True)
                 | ~Q(release__purpose="display")
@@ -2495,10 +2518,12 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
         )
 
         # --------------------------------------------------
-        # 3. OUTSTANDING DEBT: GLOBAL ALL-TIME TOTAL
-        #    WITH THE SELECTED CREDIT CATEGORY APPLIED
+        # 4. ALL-TIME OUTSTANDING DEBT
         # --------------------------------------------------
 
+        # IMPORTANT:
+        # Include stock-transfer receipts because the destination
+        # account now carries their outstanding responsibility.
         all_releases = (
             PackRelease.objects
             .prefetch_related("returns", "payments")
@@ -2508,11 +2533,17 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
         if release_filter == "consignments":
             all_releases = all_releases.filter(
                 purpose="display",
+                billable_packs__gt=0,
             )
 
         elif release_filter == "regular":
             all_releases = all_releases.exclude(
                 purpose="display",
+            )
+
+        elif release_filter == "all":
+            all_releases = all_releases.exclude(
+                Q(purpose="display") & Q(billable_packs=0)
             )
 
         total_outstanding_debt = sum(
@@ -2537,7 +2568,7 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
             )
 
         # --------------------------------------------------
-        # 4. TEMPLATE CONTEXT
+        # 5. TEMPLATE CONTEXT
         # --------------------------------------------------
 
         ctx.update({
@@ -2556,90 +2587,226 @@ class CreditControlLedgerView(RoleRequiredMixin, ListView):
         })
 
         return ctx
-    
-from django.contrib.auth.decorators import login_required
-from django.db import transaction
 
 # Ensure record_installment_payment is imported from your services/utils module where defined
 
+
+
 @login_required
 def record_order_payment(request, order_pk):
-    order = get_object_or_404(StockRequest, pk=order_pk)
-    
-    payment_roles = (User.Role.CASHIER, User.Role.ACCOUNTS, User.Role.MANAGER, User.Role.ADMIN)
-    if not (request.user.is_superuser or getattr(request.user, "role", None) in payment_roles):
-        messages.error(request, "You do not have permission to record payments.")
-        return redirect('order_queue')
-        
-    if request.method == "POST":
-        try:
-            amount_str = request.POST.get("amount", "").strip()
-            # Support both modal 'method' and standard form 'payment_method' naming
-            method = request.POST.get("method", "").strip() or request.POST.get("payment_method", "").strip()
-            payment_reference = request.POST.get("payment_reference", "").strip()
-            notes = request.POST.get("notes", "").strip()
-            
-            amount = Decimal(amount_str)
-            if not amount.is_finite() or amount <= Decimal("0.00"):
-                raise ValidationError("Enter a payment amount greater than zero.")
-            
-            with transaction.atomic():
-                order_sales = []
+    payment_roles = (
+        User.Role.CASHIER,
+        User.Role.ACCOUNTS,
+        User.Role.MANAGER,
+        User.Role.ADMIN,
+    )
+
+    if not (
+        request.user.is_superuser
+        or getattr(request.user, "role", None) in payment_roles
+    ):
+        messages.error(
+            request,
+            "You do not have permission to record payments.",
+        )
+        return redirect("order_queue")
+
+    if request.method != "POST":
+        return redirect("order_queue")
+
+    try:
+        order_pk = int(order_pk)
+
+        amount_str = request.POST.get("amount", "").strip()
+
+        method = (
+            request.POST.get("method", "").strip()
+            or request.POST.get("payment_method", "").strip()
+        )
+
+        payment_reference = request.POST.get(
+            "payment_reference", ""
+        ).strip()
+
+        notes = request.POST.get("notes", "").strip()
+
+        is_transfer = (
+            request.POST.get("is_stock_transfer") == "1"
+        )
+
+        amount = Decimal(amount_str)
+
+        if not amount.is_finite() or amount <= Decimal("0.00"):
+            raise ValidationError(
+                "Enter a payment amount greater than zero."
+            )
+
+        with transaction.atomic():
+            order_sales = []
+
+            if is_transfer:
+                # Retrieve and lock Joshua's actual transfer receipt.
+                release = (
+                    PackRelease.objects
+                    .select_for_update()
+                    .filter(
+                        pk=order_pk,
+                        stock_transfer_item__isnull=False,
+                        stock_transfer_item__transfer__is_posted=True,
+                    )
+                    .first()
+                )
+
+                if not release:
+                    raise ValidationError(
+                        "The transferred order could not be found."
+                    )
+
+                if not release.released_to:
+                    raise ValidationError(
+                        "This transfer receipt has no destination account holder."
+                    )
+
+                order_label = (
+                    f"Transfer TR-{release.stock_transfer_item.transfer_id}"
+                )
+
+                if release.outstanding_balance > Decimal("0.00"):
+                    order_sales.append(
+                        (
+                            release.released_at,
+                            "release",
+                            release,
+                            release.outstanding_balance,
+                        )
+                    )
+
+            else:
+                # Retrieve and lock the normal StockRequest.
+                order = (
+                    StockRequest.objects
+                    .select_for_update()
+                    .filter(pk=order_pk)
+                    .first()
+                )
+
+                if not order:
+                    raise ValidationError(
+                        "The order could not be found."
+                    )
+
+                order_label = f"Order #{order.short_number}"
+
                 for item in order.items.all():
-                    for release in item.releases.select_for_update().all():
+                    for release in (
+                        item.releases
+                        .select_for_update()
+                        .all()
+                    ):
                         if release.outstanding_balance > Decimal("0.00"):
                             order_sales.append(
-                                (release.released_at, "release", release, release.outstanding_balance)
+                                (
+                                    release.released_at,
+                                    "release",
+                                    release,
+                                    release.outstanding_balance,
+                                )
                             )
+
                 for item in order.bulk_items.all():
-                    for sale in item.sales.select_for_update().prefetch_related("payments"):
+                    for sale in (
+                        item.sales
+                        .select_for_update()
+                        .prefetch_related("payments")
+                    ):
                         if sale.outstanding_balance > Decimal("0.00"):
                             order_sales.append(
-                                (sale.sold_at, "bulk_sale", sale, sale.outstanding_balance)
+                                (
+                                    sale.sold_at,
+                                    "bulk_sale",
+                                    sale,
+                                    sale.outstanding_balance,
+                                )
                             )
-                
-                # Sort oldest first to match application credit rules
-                order_sales.sort(key=lambda row: (row[0], row[2].pk))
-                
-                total_due = sum((row[3] for row in order_sales), Decimal("0.00"))
-                
-                if total_due <= Decimal("0.00"):
-                    raise ValidationError("This order has no outstanding balance to collect.")
-                if amount > total_due:
-                    raise ValidationError(f"Payment exceeds the order's outstanding balance of UGX {total_due:,.0f}.")
-                
-                remaining = amount
-                for _, sale_type, sale, balance in order_sales:
-                    if remaining <= Decimal("0.00"):
-                        break
-                    allocation = min(balance, remaining)
-                    if allocation <= Decimal("0.00"):
-                        continue
-                    
-                    # 🎯 EXACT SAME DATABASE FUNCTION USED BY THE REST OF THE APP
-                    payment_args = {
-                        "amount": allocation,
-                        "method": method,
-                        "payment_reference": payment_reference,
-                        "collected_by": request.user,
-                        "notes": notes,
-                    }
-                    if sale_type == "release":
-                        record_installment_payment(release=sale, **payment_args)
-                    else:
-                        record_bulk_sale_payment(bulk_sale=sale, **payment_args)
-                    remaining -= allocation
-                    
-            messages.success(request, f"Payment of UGX {amount:,.0f} recorded successfully for Order #{order.short_number}.")
-        except (ValueError, InvalidOperation):
-            messages.error(request, "Enter a valid payment amount.")
-        except ValidationError as exc:
-            error_msg = "; ".join(exc.messages) if hasattr(exc, "messages") else str(exc)
-            messages.error(request, error_msg)
-        except Exception as e:
-            messages.error(request, f"Error recording payment: {e}")
-            
-    return redirect('order_queue')
+
+            # Allocate oldest outstanding balances first.
+            order_sales.sort(
+                key=lambda row: (row[0], row[2].pk)
+            )
+
+            total_due = sum(
+                (row[3] for row in order_sales),
+                Decimal("0.00"),
+            )
+
+            if total_due <= Decimal("0.00"):
+                raise ValidationError(
+                    "This order has no outstanding balance to collect."
+                )
+
+            if amount > total_due:
+                raise ValidationError(
+                    f"Payment exceeds the order's outstanding "
+                    f"balance of UGX {total_due:,.0f}."
+                )
+
+            remaining = amount
+
+            for _, sale_type, sale, balance in order_sales:
+                if remaining <= Decimal("0.00"):
+                    break
+
+                allocation = min(balance, remaining)
+
+                if allocation <= Decimal("0.00"):
+                    continue
+
+                payment_args = {
+                    "amount": allocation,
+                    "method": method,
+                    "payment_reference": payment_reference,
+                    "collected_by": request.user,
+                    "notes": notes,
+                }
+
+                if sale_type == "release":
+                    record_installment_payment(
+                        release=sale,
+                        **payment_args,
+                    )
+                else:
+                    record_bulk_sale_payment(
+                        bulk_sale=sale,
+                        **payment_args,
+                    )
+
+                remaining -= allocation
+
+        messages.success(
+            request,
+            f"Payment of UGX {amount:,.0f} recorded successfully "
+            f"for {order_label}.",
+        )
+
+    except (ValueError, InvalidOperation):
+        messages.error(request, "Enter a valid payment amount.")
+
+    except ValidationError as exc:
+        error_msg = (
+            "; ".join(exc.messages)
+            if hasattr(exc, "messages")
+            else str(exc)
+        )
+        messages.error(request, error_msg)
+
+    except Exception as exc:
+        messages.error(
+            request,
+            f"Error recording payment: {exc}",
+        )
+
+    return redirect("order_queue")
+
 
 
 @method_decorator(login_required, name='dispatch')
@@ -3526,6 +3693,10 @@ def account_holder_create(request):
         form = AccountHolderForm()
     return render(request, 'pipeline/account_holder_form.html', {'form': form, 'title': 'Create Account Holder'})
 
+import uuid
+
+from .services.stock_transfers import execute_stock_transfer
+
 @login_required
 def account_holder_detail(request, pk):
     account = get_object_or_404(AccountHolder, pk=pk)
@@ -3542,76 +3713,67 @@ def account_holder_detail(request, pk):
         or getattr(request.user, "role", None) in payment_roles
     )
 
-    # --------------------------------------------------
+        # --------------------------------------------------
     # POST ROUTING (PAYMENTS vs STOCK TRANSFERS)
     # --------------------------------------------------
     if request.method == "POST":
         action = request.POST.get("action")
 
-        # Handle Multi-Product Stock Transfer Trigger
+        # Handle Stock Transfer
         if action == "execute_stock_transfer":
-            source_pk = request.POST.get("source_account")
-            dest_acc_pk = request.POST.get("destination_account") or None
-            dest_comp_pk = request.POST.get("destination_company") or None
-            notes = request.POST.get("notes", "").strip()
+            from .services.stock_transfers import execute_stock_transfer
+
+            transfer_roles = (
+                User.Role.ADMIN,
+                User.Role.MANAGER,
+                User.Role.PRODUCTION,
+            )
+            if not (request.user.is_superuser or request.user.role in transfer_roles):
+                messages.error(
+                    request,
+                    "Only an administrator, manager, or production stock officer may transfer stock.",
+                )
+                return redirect(request.get_full_path())
 
             product_ids = request.POST.getlist("product[]")
             quantities = request.POST.getlist("packs_transferred[]")
 
-            if not product_ids or not quantities:
-                messages.error(request, "Please select at least one product to transfer.")
-                return redirect(request.get_full_path())
-
             try:
-                with transaction.atomic():
-                    source_account = get_object_or_404(AccountHolder, pk=source_pk)
-                    dest_account = AccountHolder.objects.filter(pk=dest_acc_pk).first() if dest_acc_pk else None
-                    dest_company = Company.objects.filter(pk=dest_comp_pk).first() if dest_comp_pk else None
+                if len(product_ids) != len(quantities):
+                    raise ValidationError("The transfer product rows are incomplete. Refresh and try again.")
 
-                    if not dest_account and not dest_company:
-                        raise ValidationError("Please select a valid destination (Agent or Supermarket).")
-                    if dest_account and dest_company:
-                        raise ValidationError("Cannot select both an account holder and a company as destination simultaneously.")
+                transfer = execute_stock_transfer(
+                    # The source is the account whose detail page is open. Do not trust
+                    # a user-editable source-account value from the browser.
+                    source_account_id=account.pk,
+                    destination_account_id=request.POST.get("destination_account") or None,
+                    destination_company_id=request.POST.get("destination_company") or None,
+                    destination_branch_id=request.POST.get("destination_branch") or None,
+                    destination_stock_location=(
+                        request.POST.get("destination_stock_location") or "shelf"
+                    ),
+                    submission_key=request.POST.get("submission_key"),
+                    items=zip(product_ids, quantities),
+                    user=request.user,
+                    notes=request.POST.get("notes", "").strip(),
+                )
 
-                    # Create transfer header
-                    transfer = StockTransfer.objects.create(
-                        source_account=source_account,
-                        destination_account=dest_account,
-                        destination_company=dest_company,
-                        transferred_by=request.user,
-                        notes=notes
+                if getattr(transfer, "_duplicate_submission", False):
+                    messages.info(
+                        request,
+                        f"Transfer #{transfer.pk} was already posted. The repeated submission "
+                        "was ignored; stock was not moved again.",
                     )
-
-                    for prod_id, qty_str in zip(product_ids, quantities):
-                        if not prod_id or not qty_str:
-                            continue
-                        qty = int(qty_str)
-                        if qty <= 0:
-                            continue
-
-                        product = get_object_or_404(PackagedProduct, pk=prod_id)
-
-                        # Verify active releases have enough packs
-                        active_releases = list(
-                            PackRelease.objects.select_for_update()
-                            .filter(released_to=source_account, product=product)
-                            .order_by("released_at")
-                        )
-                        total_packs_out = sum(r.packs_out for r in active_releases)
-
-                        if qty > total_packs_out:
-                            raise ValidationError(f"Transfer failed for {product}: Source only has {total_packs_out} packs available.")
-
-                        StockTransferItem.objects.create(
-                            transfer=transfer,
-                            product=product,
-                            packs_transferred=qty
-                        )
-
-                messages.success(request, "Stock transfer executed successfully across selected products.")
-            except (ValidationError, ValueError, Exception) as exc:
+                else:
+                    messages.success(
+                        request,
+                        f"Transfer #{transfer.pk} posted successfully: "
+                        f"{transfer.items.count()} product line(s) moved from "
+                        f"{account.name}.",
+                    )
+            except ValidationError as exc:
                 error_message = "; ".join(exc.messages) if hasattr(exc, "messages") else str(exc)
-                messages.error(request, f"Transfer error: {error_message}")
+                messages.error(request, f"Transfer not posted: {error_message}")
 
             return redirect(request.get_full_path())
 
@@ -3619,6 +3781,8 @@ def account_holder_detail(request, pk):
         if action != "record_account_payment":
             messages.error(request, "Invalid account action.")
             return redirect(request.get_full_path())
+
+        # Keep your existing payment permission check and payment code below.
 
         if not can_collect_payment:
             messages.error(
@@ -3770,9 +3934,41 @@ def account_holder_detail(request, pk):
         })
     ledger_rows.sort(key=lambda row: row["date"], reverse=True)
 
-    total_value = sum((r.gross_amount for r in all_releases), Decimal("0.00")) + sum((s.total_amount_due for s in all_bulk_sales), Decimal("0.00"))
-    total_paid = sum((r.total_amount_paid for r in all_releases), Decimal("0.00")) + sum((s.total_amount_paid for s in all_bulk_sales), Decimal("0.00"))
-    total_outstanding = sum((r.outstanding_balance for r in all_releases), Decimal("0.00")) + sum((s.outstanding_balance for s in all_bulk_sales), Decimal("0.00"))
+    # Packaged stock value must reflect returns, adjustments and
+# stock transferred out of this account.
+    total_value = (
+        sum(
+            (r.net_amount_due for r in all_releases),
+            Decimal("0.00"),
+        )
+        + sum(
+            (s.total_amount_due for s in all_bulk_sales),
+            Decimal("0.00"),
+        )
+    )
+
+    # Historical payments remain attached to their original releases.
+    total_paid = (
+        sum(
+            (r.total_amount_paid for r in all_releases),
+            Decimal("0.00"),
+        )
+        + sum(
+            (s.total_amount_paid for s in all_bulk_sales),
+            Decimal("0.00"),
+        )
+    )
+
+    total_outstanding = (
+    sum(
+        (r.outstanding_balance for r in all_releases),
+        Decimal("0.00"),
+    )
+    + sum(
+        (s.outstanding_balance for s in all_bulk_sales),
+        Decimal("0.00"),
+    )
+)
 
     labels = {
         "today": "Today",
@@ -3787,6 +3983,16 @@ def account_holder_detail(request, pk):
 
     active_accounts = AccountHolder.objects.filter(is_active=True, company_profile__isnull=True).exclude(pk=account.pk).order_by("name")
     companies = Company.objects.all().order_by("name")
+
+
+
+    account_stock = get_account_stock_summary(account)
+    receiving_branches = (
+        CompanyBranch.objects
+        .filter(is_active=True)
+        .select_related("company")
+        .order_by("company__name", "branch_name")
+    )
 
     context = {
         "account": account,
@@ -3803,6 +4009,21 @@ def account_holder_detail(request, pk):
         "payment_methods": PaymentReceipt._meta.get_field("payment_method").choices,
         "active_accounts": active_accounts,
         "companies": companies,
+            "account_stock": account_stock,
+        "receiving_branches": receiving_branches,
+        "transfer_submission_key": uuid.uuid4(),
+        "can_transfer_stock": (
+            request.user.is_superuser
+            or user_has_any_role(
+                request.user,
+                (
+                    User.Role.ADMIN,
+                    User.Role.MANAGER,
+                    User.Role.PRODUCTION,
+                ),
+            )
+        ),
+
     }
 
     return render(request, "pipeline/account_holder_detail.html", context)
@@ -5149,53 +5370,23 @@ def forgot_password_view(request):
     return render(request, 'auth/forgot_password.html')
 
 
-# transfers
+
+# Legacy stock-transfer URL.
+# New transfers are initiated from account_holder_detail.
+
 @login_required
-@transaction.atomic
 def process_stock_transfer(request):
-    if request.method == "POST":
-        form = StockTransferForm(request.POST)
-        if form.is_valid():
-            transfer = form.save(commit=False)
-            transfer.transferred_by = request.user
-            
-            source = transfer.source_account
-            dest_acc = transfer.destination_account
-            dest_comp = transfer.destination_company
-            product = transfer.product
-            qty = transfer.packs_transferred
+    source_account_id = (
+        request.POST.get("source_account")
+        or request.GET.get("source_account")
+    )
 
-            destination_name = dest_acc.name if dest_acc else dest_comp.name
+    if source_account_id:
+        return redirect("account_holder_detail", pk=source_account_id)
 
-            # Verify source account has enough packs out
-            active_releases = list(
-                PackRelease.objects.select_for_update()
-                .filter(released_to=source, product=product)
-                .order_by("released_at")
-            )
-            total_packs_out = sum(r.packs_out for r in active_releases)
-            
-            if qty > total_packs_out:
-                messages.error(request, f"Transfer failed: {source.name} only has {total_packs_out} packs available for this product.")
-                return redirect("stock_transfer_create")
+    messages.info(
+        request,
+        "Start a stock transfer from the source account's portfolio using Transfer Stock."
+    )
 
-            transfer.save()
-
-            # 🎯 LIABILITY REALLOCATION LOGIC:
-            # Reduce packs/outstanding balance from source account's releases 
-            # and assign/create liability for the supermarket (company) or destination account.
-            remaining_to_move = qty
-            for release in active_releases:
-                if remaining_to_move <= 0:
-                    break
-                
-                can_take = min(release.packs_out, remaining_to_move)
-                # Adjust source release packs/balance here based on your app's ledger rules
-                remaining_to_move -= can_take
-
-            messages.success(request, f"Successfully transferred {qty} packs of {product} from {source.name} to {destination_name}.")
-            return redirect("account_holder_list")
-    else:
-        form = StockTransferForm()
-
-    return render(request, "pipeline/stock_transfer_form.html", {"form": form, "title": "Transfer Stock Between Accounts"})
+    return redirect("account_holder_list")

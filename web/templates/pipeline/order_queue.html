@@ -168,28 +168,48 @@ Order Queue
                             </div>
                         </div>
 
-                        <!-- Compact Payment Form -->
-                        <form id="form_settlement_{{ order.pk }}" method="post" action="{% url 'record_order_payment' order.pk %}" class="space-y-2 border-t border-slate-100 pt-2.5">
+                       
+
+<!-- Compact Payment Form -->
+<form
+    id="form_settlement_{{ order.pk }}"
+    method="post"
+    action="{% url order.payment_url_name order.payment_url_id %}"
+    class="space-y-2 border-t border-slate-100 pt-2.5"
+>
     {% csrf_token %}
-    
+
+    <input
+        type="hidden"
+        name="is_stock_transfer"
+        value="{% if order.is_stock_transfer %}1{% else %}0{% endif %}"
+    >
+
     <div class="grid grid-cols-2 gap-2">
         <div>
             <label class="block text-[9px] uppercase font-bold text-slate-500 mb-0.5">
                 Amount Received (UGX)
             </label>
-            <input type="number" 
-                   name="amount" 
-                   step="1" 
-                   max="{{ order.total_outstanding }}"
-                   value="{{ order.total_outstanding }}" 
-                   required
-                   class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1.5 text-xs font-mono font-bold text-slate-900">
+            <input
+                type="number"
+                name="amount"
+                step="1"
+                max="{{ order.total_outstanding }}"
+                value="{{ order.total_outstanding }}"
+                required
+                class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1.5 text-xs font-mono font-bold text-slate-900"
+            >
         </div>
+
         <div>
             <label class="block text-[9px] uppercase font-bold text-slate-500 mb-0.5">
                 Payment Method
             </label>
-            <select name="method" required class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1.5 text-xs font-semibold text-slate-800">
+            <select
+                name="method"
+                required
+                class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1.5 text-xs font-semibold text-slate-800"
+            >
                 <option value="cash" selected>Cash Payment</option>
                 <option value="mobile_money">Mobile Money (MoMo)</option>
                 <option value="bank_transfer">Bank Transfer</option>
@@ -198,27 +218,35 @@ Order Queue
         </div>
     </div>
 
-                            <div class="grid grid-cols-2 gap-2">
-                                <div>
-                                    <label class="block text-[9px] uppercase font-bold text-slate-500 mb-0.5">
-                                        Reference ID
-                                    </label>
-                                    <input type="text" 
-                                           name="payment_reference" 
-                                           placeholder="e.g. MM Txn ID"
-                                           class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1 text-xs text-slate-800">
-                                </div>
-                                <div>
-                                    <label class="block text-[9px] uppercase font-bold text-slate-500 mb-0.5">
-                                        Audit Comments
-                                    </label>
-                                    <input type="text"
-                                           name="notes" 
-                                           placeholder="Optional comments..."
-                                           class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1 text-xs text-slate-800">
-                                </div>
-                            </div>
-                        </form>
+    <div class="grid grid-cols-2 gap-2">
+        <div>
+            <label class="block text-[9px] uppercase font-bold text-slate-500 mb-0.5">
+                Reference ID
+            </label>
+            <input
+                type="text"
+                name="payment_reference"
+                placeholder="e.g. MM Txn ID"
+                class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1 text-xs text-slate-800"
+            >
+        </div>
+
+        <div>
+            <label class="block text-[9px] uppercase font-bold text-slate-500 mb-0.5">
+                Audit Comments
+            </label>
+            <input
+                type="text"
+                name="notes"
+                placeholder="Optional comments..."
+                class="w-full bg-slate-50 border border-slate-300 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 rounded-md px-2 py-1 text-xs text-slate-800"
+            >
+        </div>
+    </div>
+
+</form>
+
+
                     </div>
 
                     <!-- Modal Actions Footer Bar -->

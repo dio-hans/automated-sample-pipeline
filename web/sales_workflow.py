@@ -545,9 +545,13 @@ def return_packs(*, release, packs_returned, condition, disposition,
     quantity = _positive_int(packs_returned, "Return quantity")
     sold = sum(s.packs_sold for s in release.settlements.all())
     available = max(
-        release.packs_out - sold - release.packs_returned - release.packs_pending_return,
-        0,
-    )
+    release.packs_out
+    - sold
+    - release.packs_returned
+    - release.packs_pending_return
+    - release.packs_transferred_out,
+    0,
+)
     if quantity > available:
         raise ValidationError(f"Only {available} unsold packs remain eligible for return.")
 
@@ -809,7 +813,13 @@ def approve_existing_pack_return(*, return_item, user):
         if r.status == "pending_approval" and r.pk != pending.pk
     )
     sold = sum(s.packs_sold for s in release.settlements.all())
-    available = release.packs_out - sold - approved - other_pending
+    available = (
+    release.packs_out
+    - sold
+    - approved
+    - other_pending
+    - release.packs_transferred_out
+)
     if available < 0:
         raise ValidationError(
             "This release has inconsistent historical sold/return data; reconcile it first."

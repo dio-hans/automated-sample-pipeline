@@ -41,12 +41,15 @@ def cache_packaged_inventory_totals(inventory):
         .values_list("product_id", "total")
     )
     released_by_product = dict(
-        PackRelease.objects
-        .filter(product_id__in=product_ids)
-        .values("product_id")
-        .annotate(total=Sum("packs_out"))
-        .values_list("product_id", "total")
+    PackRelease.objects
+    .filter(
+        product_id__in=product_ids,
+        is_stock_transfer=False,
     )
+    .values("product_id")
+    .annotate(total=Sum("packs_out"))
+    .values_list("product_id", "total")
+)
     returned_by_product = dict(
         PackReturn.objects
         .filter(
@@ -623,22 +626,22 @@ def return_packs(
         .get(pk=release.pk)
     )
 
-    outstanding = locked_release.packs_outstanding
+    returnable = locked_release.packs_returnable
 
-    if packs_returned > outstanding:
+    if packs_returned > returnable:
         raise ValueError(
-            f"Only {outstanding} packs are "
-            f"outstanding on this release."
+            f"Only {returnable} packs are "
+            f"eligible for return on this release."
         )
 
     returned = PackReturn.objects.create(
         release=locked_release,
         packs_returned=packs_returned,
-        reason=reason,
+        reason=reason,  
         received_by=user,
     )
 
-    remaining = locked_release.packs_outstanding
+    remaining = locked_release.packs_returnable
 
     if remaining == 0:
         locked_release.status = "fully_returned"

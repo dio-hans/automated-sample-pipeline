@@ -7,15 +7,26 @@
 
 {% block header_action %}
     <div class="flex items-center gap-2">
-        <!-- Stock Transfer Button -->
-        <button type="button" 
-                onclick="openTransferModal('page_stock_transfer_modal')" 
-                class="inline-flex items-center justify-center px-3.5 py-2 text-xs font-semibold tracking-wide text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg shadow-xs transition cursor-pointer">
-            <svg class="w-3.5 h-3.5 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-            </svg>
-            Transfer Stock
-        </button>
+    
+      
+{% if can_transfer_stock %}
+    <button type="button"
+            onclick="openTransferModal('page_stock_transfer_modal')"
+            class="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-lg shadow-sm transition-all duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-500/30">
+        <svg class="w-4 h-4 text-amber-600"
+             fill="none"
+             stroke="currentColor"
+             viewBox="0 0 24 24"
+             aria-hidden="true">
+            <path stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="1.8"
+                  d="M17 3l4 4-4 4M3 7h18M7 21l-4-4 4-4m14 4H3" />
+        </svg>
+        <span>Transfer Stock</span>
+    </button>
+{% endif %}
+
 
         {% if can_collect_payment and total_outstanding > 0 %}
             <button type="button" 
@@ -34,9 +45,11 @@
      ========================================================= -->
 <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
     <div class="bg-white border border-[#E4DECB] rounded-xl p-3.5 shadow-sm">
-        <p class="text-[10px] uppercase font-bold tracking-wider text-slate-400">Total Value Released</p>
+        <p class="text-[10px] uppercase font-bold tracking-wider text-slate-400">Net Value Assigned</p>
         <p class="font-bold text-xl mt-1 text-slate-800">{{ total_value|floatformat:"0"|intcomma }} <span class="text-xs font-normal text-slate-400">UGX</span></p>
-        <p class="text-[11px] text-slate-400 mt-0.5">Lifetime inventory assigned to account</p>
+        <p class="text-[11px] text-slate-400 mt-0.5">
+    Net value currently assigned to this account
+</p>
     </div>
     <div class="bg-white border border-[#E4DECB] rounded-xl p-3.5 shadow-sm">
         <p class="text-[10px] uppercase font-bold tracking-wider text-slate-400">Amount Paid So Far</p>
@@ -67,7 +80,7 @@
                     <th class="px-4 py-3">Date</th>
                     <th class="px-4 py-3">Type</th>
                     <th class="px-4 py-3">Inventory Details</th>
-                    <th class="px-4 py-3 text-right">Quantity</th>
+                    <th class="px-4 py-3 text-right">Stock Position</th>
                     <th class="px-4 py-3 text-right">Value (UGX)</th>
                     <th class="px-4 py-3 text-right">Paid (UGX)</th>
                     <th class="px-4 py-3 text-right">Balance Owed</th>
@@ -93,22 +106,31 @@
                                     <span class="block text-[10px] font-normal text-slate-400">{{ release.product.pack_size.label }}</span>
                                 {% endif %}
                             </td>
-                            <td class="px-4 py-3 text-center whitespace-nowrap">
-                                {% if release.purpose == "display" %}
-                                    <span class="font-bold text-slate-800">
-                                        {% if release.billable_packs > 0 %}
-                                            {{ release.billable_packs }} Billed
-                                        {% else %}
-                                            0 Billed
-                                        {% endif %}
-                                    </span>
-                                {% else %}
-                                    <span class="font-bold text-slate-800">{{ release.packs_out }}</span>
-                                    {% if release.packs_outstanding > 0 and release.packs_outstanding != release.packs_out %}
-                                        <span class="block text-[10px] font-semibold text-amber-600">({{ release.packs_outstanding }} Unreturned)</span>
-                                    {% endif %}
-                                {% endif %}
-                            </td>
+                            
+                            <td class="px-4 py-3 text-right whitespace-nowrap">
+    {% if release.purpose == "display" %}
+        <span class="font-semibold text-slate-700">
+            {{ release.billable_packs }} billed
+        </span>
+    {% else %}
+        <span class="font-semibold text-slate-800">
+            {{ release.packs_outstanding }} packs
+        </span>
+
+        {% if release.packs_transferred_out > 0 or release.packs_returned > 0 %}
+            <div class="mt-1 text-[10px] text-slate-500">
+                {% if release.packs_transferred_out > 0 %}
+                    <span>Transferred: {{ release.packs_transferred_out }}</span>
+                {% endif %}
+
+                {% if release.packs_returned > 0 %}
+                    <span class="ml-2">Returned: {{ release.packs_returned }}</span>
+                {% endif %}
+            </div>
+        {% endif %}
+    {% endif %}
+</td>
+
                             <td class="px-4 py-3 text-right font-medium text-slate-600 whitespace-nowrap">
                                 {{ release.net_amount_due|floatformat:0|intcomma }}
                             </td>
@@ -190,10 +212,13 @@
 <!-- =========================================================
      3. MULTI-PRODUCT GLOBAL STOCK TRANSFER MODAL & SCRIPTS
      ========================================================= -->
-<div id="page_stock_transfer_modal" class="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 hidden items-center justify-center p-3">
+{% if can_transfer_stock %}
+<div id="page_stock_transfer_modal"
+     class="fixed inset-0 bg-slate-950/70 backdrop-blur-xs z-50 hidden items-center justify-center p-3">
     <div class="bg-white rounded-xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200 text-left flex flex-col max-h-[90vh]">
         
         <!-- Header -->
+
         <div class="bg-white px-5 py-4 flex items-center justify-between border-b border-slate-100 shrink-0">
             <div>
                 <span class="text-[10px] font-mono tracking-wider text-orange-600 font-bold uppercase block mb-0.5">
@@ -209,33 +234,50 @@
         </div>
 
         <!-- Form Body -->
-        <form method="post" class="p-4 space-y-4 overflow-y-auto">
-            {% csrf_token %}
-            <input type="hidden" name="action" value="execute_stock_transfer">
-            <input type="hidden" name="source_account" value="{{ account.pk }}">
+       <form method="post" class="p-4 space-y-4 overflow-y-auto">
+    {% csrf_token %}
 
+    <input type="hidden" name="action" value="execute_stock_transfer">
+    <input type="hidden" name="source_account" value="{{ account.pk }}">
+
+    <!-- Prevent duplicate stock transfers on repeat submissions -->
+    <input type="hidden"
+           name="submission_key"
+           value="{{ transfer_submission_key }}">
             <!-- DYNAMIC PRODUCT ROWS CONTAINER -->
             <div id="transfer-items-container" class="space-y-3">
-                <label class="block text-[10px] uppercase font-bold text-slate-600">
-                    Products to Move (Uncleared Only) *
-                </label>
-                
-                <div class="transfer-row flex items-center gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                    <select name="product[]" required class="flex-1 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500">
-                        <option value="">— Select Uncleared Product —</option>
-                        {% for release in releases %}
-                            {% if release.outstanding_balance > 0 %}
-                                <option value="{{ release.product.pk }}">
-                                    {{ release.product.blend.name }} ({{ release.product.pack_size.label }}) — [Bal: {{ release.outstanding_balance|floatformat:0|intcomma }} UGX]
-                                </option>
-                            {% endif %}
-                        {% endfor %}
-                    </select>
-                    <input type="number" name="packs_transferred[]" min="1" placeholder="Packs" required
-                           class="w-20 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500">
-                    <button type="button" onclick="removeTransferRow(this)" class="text-rose-500 hover:text-rose-700 p-1 font-bold text-sm cursor-pointer">✕</button>
-                </div>
-            </div>
+    <label class="block text-[10px] uppercase font-bold text-slate-600">
+        Products to Transfer
+    </label>
+
+    <div class="transfer-row flex items-center gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+        <select name="product[]" required
+                class="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500">
+
+            <option value="">— Select Product —</option>
+
+            {% for item in account_stock %}
+                <option value="{{ item.product.pk }}">
+                    {{ item.product }}
+                    — {{ item.available_packs }} available
+                </option>
+            {% endfor %}
+        </select>
+
+        <input type="number"
+               name="packs_transferred[]"
+               min="1"
+               placeholder="Packs"
+               required
+               class="w-20 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500">
+
+        <button type="button"
+                onclick="removeTransferRow(this)"
+                class="text-rose-500 hover:text-rose-700 p-1 font-bold text-sm cursor-pointer">
+            ✕
+        </button>
+    </div>
+</div>
 
             <!-- Add Another Product Button -->
             <button type="button" onclick="addTransferRow()" class="text-xs font-bold text-orange-600 hover:text-orange-700 flex items-center gap-1 cursor-pointer">
@@ -262,12 +304,47 @@
                 <!-- Option B: Supermarket / Company -->
                 <div>
                     <span class="text-[9px] text-slate-400 font-bold uppercase block mb-0.5">Option B: Supermarket / Consignee</span>
-                    <select name="destination_company" class="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500">
-                        <option value="">— Select Target Supermarket —</option>
-                        {% for comp in companies %}
-                            <option value="{{ comp.pk }}">{{ comp.name }}</option>
-                        {% endfor %}
-                    </select>
+                    <select id="destination-company"
+        name="destination_company"
+        class="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800">
+    <option value="">— Select Target Supermarket —</option>
+    {% for comp in companies %}
+        <option value="{{ comp.pk }}">{{ comp.name }}</option>
+    {% endfor %}
+</select>
+
+<div>
+    <span class="text-[9px] text-slate-400 font-bold uppercase block mb-0.5">
+        Receiving Branch
+    </span>
+
+    <select id="destination-branch"
+            name="destination_branch"
+            disabled
+            class="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 disabled:opacity-50">
+
+        <option value="">— Select Company First —</option>
+
+        {% for branch in receiving_branches %}
+            <option value="{{ branch.pk }}"
+                    data-company="{{ branch.company_id }}">
+                {{ branch.company.name }} — {{ branch.branch_name }}
+            </option>
+        {% endfor %}
+    </select>
+</div>
+
+<div>
+    <span class="text-[9px] text-slate-400 font-bold uppercase block mb-0.5">
+        Receiving Stock Location
+    </span>
+
+    <select name="destination_stock_location"
+            class="w-full bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800">
+        <option value="shelf">Shelf</option>
+        <option value="backroom">Backroom</option>
+    </select>
+</div>
                 </div>
             </div>
 
@@ -290,7 +367,7 @@
         </form>
     </div>
 </div>
-
+{% endif %}
 <script>
 function openTransferModal(modalId) {
     const modal = document.getElementById(modalId);
@@ -309,9 +386,14 @@ function closeTransferModal(modalId) {
 function addTransferRow() {
     const container = document.getElementById("transfer-items-container");
     const firstRow = container.querySelector(".transfer-row");
+
+    if (!firstRow) return;
+
     const newRow = firstRow.cloneNode(true);
+
     newRow.querySelector("input").value = "";
     newRow.querySelector("select").selectedIndex = 0;
+
     container.appendChild(newRow);
 }
 
@@ -321,6 +403,36 @@ function removeTransferRow(btn) {
         btn.closest(".transfer-row").remove();
     }
 }
+
+document.addEventListener("DOMContentLoaded", function () {
+    const companySelect = document.getElementById("destination-company");
+    const branchSelect = document.getElementById("destination-branch");
+
+    if (!companySelect || !branchSelect) return;
+
+    function updateBranches() {
+        const companyId = companySelect.value;
+
+        branchSelect.value = "";
+        branchSelect.disabled = !companyId;
+
+        Array.from(branchSelect.options).forEach(option => {
+            if (!option.value) {
+                option.hidden = false;
+                return;
+            }
+
+            option.hidden = option.dataset.company !== companyId;
+        });
+
+        branchSelect.options[0].textContent = companyId
+            ? "— Select Receiving Branch —"
+            : "— Select Company First —";
+    }
+
+    companySelect.addEventListener("change", updateBranches);
+    updateBranches();
+});
 </script>
 
 {% endblock %}

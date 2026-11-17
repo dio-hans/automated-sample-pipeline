@@ -16,7 +16,7 @@ from django.contrib.auth.models import AbstractUser
 
 
 # --- 1. COMPANY DETAILS ---
-
+ZERO = Decimal("0.00")
 
 PAYMENT_METHOD_CHOICES = (
         ("cash", "Cash"),
@@ -1628,7 +1628,7 @@ class PackagedInventory(models.Model):
 
         return sum(
             release.packs_out
-            for release in self.product.releases.all()
+            for release in self.product.releases.filter(is_stock_transfer=False)
         )
 
     @property
@@ -1891,6 +1891,19 @@ class PackRelease(models.Model):
     null=True, blank=True, related_name='display_releases',
     )
 
+    is_stock_transfer = models.BooleanField(
+    default=False,
+    db_index=True,
+    help_text="True when this release records stock received from another account, not a new central-warehouse issue.",
+)
+    stock_transfer_item = models.OneToOneField(
+    "StockTransferItem",
+    on_delete=models.PROTECT,
+    null=True,
+    blank=True,
+    related_name="receipt_release",
+)
+
     selling_price = models.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -1922,12 +1935,6 @@ class PackRelease(models.Model):
         default="sale"
     )
 
-    @property
-    def net_amount_due(self):
-        """
-        Calculates the net invoice value after accounting for approved return credits.
-        """
-        return max(self.gross_amount - self.return_credit, Decimal("0.00"))
 
     @property
     def total_amount_paid(self):
@@ -1938,13 +1945,33 @@ class PackRelease(models.Model):
             ),
             Decimal("0.00"),
         )
+
     
     @property
-    def outstanding_balance(self):
-        return max(
-            self.net_amount_due - self.total_amount_paid,
-            Decimal("0.00"),
+    def packs_transferred_out(self):
+        """
+        Physical packs transferred away from this release,
+        whether to another account or to a supermarket branch.
+        """
+        from_original_release = sum(
+            allocation.quantity
+            for allocation in self.stock_transfer_allocations.filter(
+                transfer_item__transfer__is_posted=True,
+            )
         )
+
+        from_received_transfer = 0
+
+        if self.stock_transfer_item_id:
+            from_received_transfer = sum(
+                allocation.quantity
+                for allocation in StockTransferAllocation.objects.filter(
+                    source_transfer_item=self.stock_transfer_item,
+                    transfer_item__transfer__is_posted=True,
+                )
+            )
+
+        return from_original_release + from_received_transfer
 
     @property
     def packs_returned(self):
@@ -1987,7 +2014,10 @@ class PackRelease(models.Model):
     def packs_outstanding(self):
         """Physical inventory packages still unreturned out in the field."""
         # 🎯 FIX: Changed self.billable_quantity to self.packs_out
-        return max(self.packs_out - self.packs_returned, 0)
+        return max(
+            self.packs_out - self.packs_returned - self.packs_transferred_out,
+            0,
+        )
 
 
     @property
@@ -2018,24 +2048,113 @@ class PackRelease(models.Model):
         return max(
             self.packs_out
             - approved_returned
-            - pending_returned,
+            - pending_returned
+            - self.packs_transferred_out,
             0,
         )
 
-    @property
-    def return_credit(self):
-        """
-        Calculates financial relief deductions exclusively from 
-        APPROVED return sheets to update outstanding billing accounts.
-        """
-        if self.purpose == "display":
-            return Decimal("0.00")
 
-        return sum(
-            ret.financial_credit
-            for ret in self.returns.all()
-            if ret.status == "approved"
+
+    @property
+    def transferred_out_value(self):
+        """
+        Financial value transferred away from this release to any destination
+        (another account holder or a supermarket branch). Includes a robust
+        proportional fallback if allocation values are zero or missing.
+        """
+        transfer_filter = {
+            "transfer_item__transfer__is_posted": True,
+        }
+        allocations = list(StockTransferAllocation.objects.filter(source_release=self, **transfer_filter))
+        if allocations:
+            from_original_release = sum(
+                (allocation.allocated_value or Decimal("0.00")) for allocation in allocations
+            )
+        else:
+            from_original_release = Decimal("0.00")
+
+        # Proportional fallback if allocated_value is 0/None but physical packs were transferred out
+        if from_original_release == Decimal("0.00") and self.packs_transferred_out > 0 and self.packs_out > 0:
+            if self.is_stock_transfer and self.stock_transfer_item_id:
+                base_val = Decimal(self.stock_transfer_item.total_value or Decimal("0.00"))
+            else:
+                base_val = Decimal(self.gross_amount or Decimal("0.00"))
+            fraction = Decimal(self.packs_transferred_out) / Decimal(self.packs_out)
+            from_original_release = (base_val * fraction).quantize(Decimal("0.01"))
+
+        from_received_transfer = Decimal("0.00")
+        if self.stock_transfer_item_id:
+            recv_allocations = list(StockTransferAllocation.objects.filter(source_transfer_item=self.stock_transfer_item, **transfer_filter))
+            if recv_allocations:
+                from_received_transfer = sum(
+                    (allocation.allocated_value or Decimal("0.00")) for allocation in recv_allocations
+                )
+
+        return from_original_release + from_received_transfer
+
+
+    @property
+    def gross_amount(self):
+        """
+        Ordinary releases are valued at packs_out.
+        Display releases are valued only when audits make packs billable.
+        Account-to-account transfer receipts are valued separately
+        through their exact StockTransferItem.total_value, with a fallback.
+        """
+        if self.is_stock_transfer and self.stock_transfer_item_id:
+            val = Decimal(self.stock_transfer_item.total_value or Decimal("0.00"))
+            if val > Decimal("0.00"):
+                return val
+
+        if self.purpose == "display":
+            quantity = self.billable_packs
+        else:
+            quantity = self.packs_out
+        
+        price = self.selling_price
+        if not price or price <= Decimal("0.00"):
+            price = getattr(self.product, "selling_price", Decimal("40000.00"))
+            
+        return Decimal(quantity) * Decimal(price)
+
+    @property
+    def net_amount_due(self):
+        base_value = self.gross_amount
+        
+        # Combined into a single explicit check
+        if (self.is_stock_transfer 
+            and self.stock_transfer_item_id 
+            and self.stock_transfer_item.total_value 
+            and self.stock_transfer_item.total_value > Decimal("0.00")):
+            
+            base_value = self.stock_transfer_item.total_value
+
+        adjusted_gross = (
+            base_value
+            - self.total_discounts
+            + self.total_price_increases
         )
+        return max(
+            adjusted_gross
+            - self.return_credit
+            - self.transferred_out_value,
+            Decimal("0.00"),
+        )
+
+    @property
+    def outstanding_balance(self):
+        """
+        Net amount still owed after payments.
+
+        Transfers have already been accounted for in net_amount_due,
+        so they must not be deducted a second time here.
+        """
+        return max(
+            self.net_amount_due - self.total_amount_paid,
+            Decimal("0.00"),
+        )
+
+
 
     @property
     def billable_quantity(self):
@@ -2046,9 +2165,26 @@ class PackRelease(models.Model):
         return self.packs_out
 
     @property
-    def gross_amount(self):
-        qty = self.billable_packs if self.purpose == 'display' else self.packs_out
-        return Decimal(qty) * self.selling_price
+    def return_credit(self):
+        """
+        Approved returns reduce the financial liability.
+
+        Normal display consignments are credited through branch audit
+        reconciliation. Stock-transfer receipts are credited directly.
+        """
+        if self.purpose == "display" and not self.is_stock_transfer:
+            return Decimal("0.00")
+
+        return sum(
+            (
+                ret.financial_credit
+                for ret in self.returns.all()
+                if ret.status == "approved"
+            ),
+            Decimal("0.00"),
+        )
+
+
 
     @property
     def net_packs_delivered(self):
@@ -2070,15 +2206,6 @@ class PackRelease(models.Model):
             (adj.total_adjustment_amount for adj in self.price_adjustments.filter(adjustment_type="increase")),
             Decimal("0.00")
         )
-
-    @property
-    def net_amount_due(self):
-        """
-        Calculates net invoice value after accounting for approved return credits,
-        discounts (credit notes), and price increases (debit notes).
-        """
-        adjusted_gross = self.gross_amount - self.total_discounts + self.total_price_increases
-        return max(adjusted_gross - self.return_credit, Decimal("0.00"))
 
 class PaymentReceipt(models.Model):
 
@@ -2942,6 +3069,27 @@ class StockTransfer(models.Model):
         null=True, blank=True,
         help_text="Target supermarket or corporate consignee company."
     )
+
+    destination_branch = models.ForeignKey(
+    "CompanyBranch",
+    on_delete=models.PROTECT,
+    null=True,
+    blank=True,
+    related_name="stock_transfers_received",
+)
+    destination_stock_location = models.CharField(
+        max_length=20,
+        choices=BranchStockLedger.LOCATION_CHOICES,
+        default="shelf",
+    )
+    # A repeated browser submission of the same form must not post twice.
+    submission_key = models.UUIDField(
+    null=True,
+    blank=True,
+    editable=False,
+)
+    is_posted = models.BooleanField(default=False, db_index=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
     transferred_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, 
         on_delete=models.SET_NULL, 
@@ -2950,23 +3098,130 @@ class StockTransfer(models.Model):
     )
     transferred_at = models.DateTimeField(auto_now_add=True)
     notes = models.TextField(blank=True, null=True)
-
+    
     def clean(self):
         super().clean()
+
+        # A transfer must have exactly one destination type.
         if not self.destination_account and not self.destination_company:
-            raise ValidationError("You must specify either a destination account holder or a supermarket company.")
+            raise ValidationError(
+                "You must specify either a destination account holder or a supermarket company."
+            )
+
         if self.destination_account and self.destination_company:
-            raise ValidationError("Cannot select both an account holder and a company as destination simultaneously.")
+            raise ValidationError(
+                "Cannot select both an account holder and a company as destination simultaneously."
+            )
+
+        # Company transfers must specify a receiving branch.
+        if self.destination_company and not self.destination_branch:
+            raise ValidationError(
+                "A receiving branch is required for a company stock transfer."
+            )
+
+        # A branch cannot be selected without its company.
+        if self.destination_branch and not self.destination_company:
+            raise ValidationError(
+                "A receiving company is required when selecting a branch."
+            )
+
+        # Ensure the selected branch belongs to the selected company.
+        if (
+            self.destination_branch
+            and self.destination_company
+            and self.destination_branch.company_id != self.destination_company_id
+        ):
+            raise ValidationError(
+                "The receiving branch must belong to the selected company."
+            )
+
+        # Account-to-account transfers cannot have a company branch.
+        if self.destination_account and self.destination_branch:
+            raise ValidationError(
+                "Account-to-account transfers cannot select a company branch."
+            )
+
 
     def __str__(self):
-        dest = self.destination_account.name if self.destination_account else (self.destination_company.name if self.destination_company else "Unknown")
-        return f"Transfer from {self.source_account.name} to {dest}"
+        if self.destination_branch:
+            destination = (
+                f"{self.destination_company.name} - "
+                f"{self.destination_branch.branch_name}"
+            )
+        elif self.destination_account:
+            destination = self.destination_account.name
+        elif self.destination_company:
+            destination = self.destination_company.name
+        else:
+            destination = "Unknown"
+
+        return f"Transfer from {self.source_account.name} to {destination}"
 
 
 class StockTransferItem(models.Model):
     transfer = models.ForeignKey(StockTransfer, on_delete=models.CASCADE, related_name="items")
     product = models.ForeignKey(PackagedProduct, on_delete=models.PROTECT)
     packs_transferred = models.PositiveIntegerField()
+    total_value = models.DecimalField(
+    max_digits=14,
+    decimal_places=2,
+    default=Decimal("0.00"),
+    help_text="Exact total financial value moved in this transfer item.",
+)
+    unit_selling_price = models.DecimalField(
+    max_digits=12,
+    decimal_places=2,
+    default=Decimal("0.00"),
+    help_text="Weighted historical unit valuation of the FIFO source lots; used for branch audit traceability only.",
+)
 
     def __str__(self):
         return f"{self.packs_transferred}x {self.product}"
+
+
+class StockTransferAllocation(models.Model):
+    transfer_item = models.ForeignKey(
+        StockTransferItem,
+        on_delete=models.PROTECT,
+        related_name="source_allocations",
+    )
+    source_release = models.ForeignKey(
+        PackRelease,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="stock_transfer_allocations",
+    )
+    source_transfer_item = models.ForeignKey(
+        StockTransferItem,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="transferred_forward_allocations",
+    )
+    quantity = models.PositiveIntegerField()
+    allocated_value = models.DecimalField(
+    max_digits=14,
+    decimal_places=2,
+    default=Decimal("0.00"),
+    help_text="Exact value of the source stock allocated to this transfer.",
+)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(source_release__isnull=False, source_transfer_item__isnull=True)
+                    | models.Q(source_release__isnull=True, source_transfer_item__isnull=False)
+                ),
+                name="stock_transfer_allocation_one_source",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(quantity__gt=0),
+                name="stock_transfer_allocation_quantity_gt0",
+            ),
+        ]
+
+    def __str__(self):
+        source = self.source_release or self.source_transfer_item
+        return f"{self.quantity} packs allocated from {source} to transfer item #{self.transfer_item_id}"
