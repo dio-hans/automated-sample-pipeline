@@ -1628,7 +1628,9 @@ class PackagedInventory(models.Model):
 
         return sum(
             release.packs_out
-            for release in self.product.releases.filter(is_stock_transfer=False)
+            for release in self.product.releases.filter(
+            is_stock_transfer=False,
+            is_historical_import=False,)
         )
 
     @property
@@ -1895,6 +1897,12 @@ class PackRelease(models.Model):
     default=False,
     db_index=True,
     help_text="True when this release records stock received from another account, not a new central-warehouse issue.",
+)
+
+    is_historical_import = models.BooleanField(
+    default=False,
+    db_index=True,
+    help_text="Identifies historical sales imported without affecting current stock."
 )
     stock_transfer_item = models.OneToOneField(
     "StockTransferItem",

@@ -1,11 +1,8 @@
-
 from decimal import Decimal
-
 from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 from pydantic import ValidationError
-
 from ..models import (
     CoffeeStock,
     InternalStockIssueItem,
@@ -45,6 +42,7 @@ def cache_packaged_inventory_totals(inventory):
     .filter(
         product_id__in=product_ids,
         is_stock_transfer=False,
+        is_historical_import=False,
     )
     .values("product_id")
     .annotate(total=Sum("packs_out"))
