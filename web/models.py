@@ -38,6 +38,17 @@ class Coffee_type(models.TextChoices):
 
 
 class Company(models.Model):
+    ARRANGEMENT_CHOICES = [
+    ("unassigned", "Unassigned"),
+    ("consignment", "Consignment"),
+    ("wholesale", "Wholesale"),
+]
+
+    arrangement = models.CharField(
+        max_length=20,
+        choices=ARRANGEMENT_CHOICES,
+        default="wholesale",
+    )
     name = models.CharField(max_length=250, unique=True)
     country = models.CharField(max_length=250, unique=False)
     city = models.CharField(max_length=100)
@@ -1562,6 +1573,39 @@ class PackagingRunOutput(models.Model):
 # 6. PACKAGED INVENTORY  (live stock per product)
 #    packs_in - packs_released + packs_returned
 
+# THIS model is for stock replenishment.
+class PackagedStockReceipt(models.Model):
+    """Records packaged stock received from the store."""
+
+    product = models.ForeignKey(
+        PackagedProduct,
+        on_delete=models.PROTECT,
+        related_name="stock_receipts",
+    )
+    quantity = models.PositiveIntegerField()
+
+    source = models.CharField(
+        max_length=30,
+        default="store",
+    )
+
+    received_by = models.ForeignKey(
+        "User",
+        on_delete=models.PROTECT,
+        related_name="packaged_stock_receipts",
+    )
+    received_at = models.DateTimeField(auto_now_add=True)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-received_at", "-pk"]
+        verbose_name = "packaged stock receipt"
+        verbose_name_plural = "packaged stock receipts"
+
+    def __str__(self):
+        return f"{self.quantity} packs of {self.product} received from {self.source}"
+
+    
 class PackagedStockAdjustment(models.Model):
     """Auditable correction of the central packaged-pack balance."""
 
@@ -1600,6 +1644,7 @@ class PackagedInventory(models.Model):
         on_delete=models.PROTECT,
         related_name="inventory",
     )
+    
 
     updated_at = models.DateTimeField(
         auto_now=True,
@@ -1611,6 +1656,16 @@ class PackagedInventory(models.Model):
     def __str__(self):
         return f"{self.product}: {self.available} packs available"
 
+
+    @property
+    def packs_received(self):
+        if "_packs_received_cache" in self.__dict__:
+            return self.__dict__["_packs_received_cache"]
+
+        return self.product.stock_receipts.aggregate(
+            total=models.Sum("quantity")
+        )["total"] or 0
+
     @property
     def packs_produced(self):
         if "_packs_produced_cache" in self.__dict__:
@@ -1620,6 +1675,8 @@ class PackagedInventory(models.Model):
             output.packs_produced
             for output in self.product.packaging_outputs.filter(run__status="completed")
         )
+
+    
 
     @property
     def packs_released(self):
@@ -1643,7 +1700,7 @@ class PackagedInventory(models.Model):
             for release in self.product.releases.all()
             for ret in release.returns.all()
             if ret.status == 'approved' and ret.condition == 'good'
-        )
+        )   
 
     @property
     def packs_adjusted(self):
@@ -1670,6 +1727,7 @@ class PackagedInventory(models.Model):
             return self.__dict__["_available_cache"]
         return (
             self.packs_produced
+            + self.packs_received
             - self.packs_released
             + self.packs_returned
             + self.packs_adjusted

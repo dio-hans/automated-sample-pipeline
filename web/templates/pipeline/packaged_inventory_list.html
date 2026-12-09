@@ -157,6 +157,7 @@ Inventory / Packaged Coffee
                     {% endfor %}
                 </tbody>
             </table>
+            {% include "pipeline/components/pagination.html" with page_obj=page_obj page_param="page" %}
         </div>
     </div>
 </div>

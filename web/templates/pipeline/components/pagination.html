@@ -1,0 +1,32 @@
+
+{% if page_obj.paginator.num_pages > 1 %}
+<div class="flex items-center justify-between px-3 py-3 border-b border-[#E4DECB]">
+
+    <p class="text-[11px] text-slate-500">
+        Showing {{ page_obj.start_index }}–{{ page_obj.end_index }}
+        of {{ page_obj.paginator.count }} records
+    </p>
+
+    <div class="flex items-center gap-2">
+
+        {% if page_obj.has_previous %}
+        <a href="?{{ page_param }}={{ page_obj.previous_page_number }}"
+           class="px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-md hover:bg-slate-50">
+            Previous
+        </a>
+        {% endif %}
+
+        <span class="text-xs text-slate-500">
+            Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
+        </span>
+
+        {% if page_obj.has_next %}
+        <a href="?{{ page_param }}={{ page_obj.next_page_number }}"
+           class="px-3 py-1.5 text-xs font-semibold border border-slate-200 rounded-md hover:bg-slate-50">
+            Next
+        </a>
+        {% endif %}
+
+    </div>
+</div>
+{% endif %}

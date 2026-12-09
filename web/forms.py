@@ -85,6 +85,12 @@ class CompanyForm(forms.ModelForm):
                 "placeholder": "name@company.com",
             }),
 
+            "arrangement": forms.Select(attrs={
+    "class": "w-full px-3 py-2 border border-[#E4DECB] rounded-md "
+             "bg-white text-sm focus:outline-none focus:ring-2 "
+             "focus:ring-rust focus:border-rust h-9",
+}),
+
             "phone_number": forms.TextInput(attrs={
                 "class": "w-full px-3 py-2.5 border border-[#E4DECB] rounded-md "
                          "bg-white text-sm focus:outline-none focus:ring-2 "

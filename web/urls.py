@@ -1,3 +1,5 @@
+from . import wholesale_views
+
 from . import consignment_views
 from .views import ManagementReportsView
 from django.urls import path
@@ -345,5 +347,12 @@ path(
     name="release_price_adjustment",
 ),
 path("sales/transfers/new/", views.process_stock_transfer, name="stock_transfer_create"),
+
+#wholesales
+path("wholesalelist/", wholesale_views.WholesaleListView.as_view(), name="wholesale_list"),
+path("wholesale/<int:pk>/",wholesale_views.WholesaleDetailView.as_view(),name="wholesale_detail",),
+
+# this to add packaged stock into the system
+path("packaged-products/<int:pk>/receive-stock/",views.ReceivePackagedStockView.as_view(), name="receive_packaged_stock",),
 
 ]

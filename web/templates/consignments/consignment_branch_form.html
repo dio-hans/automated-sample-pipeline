@@ -1,15 +1,15 @@
 {% extends 'pipeline/base.html' %}
 
-{% block title %}Add branch | Consignments{% endblock %}
-{% block breadcrumb %}
-Sales / Consignments / {{ company.name }} / Add branch
+{% block title %}
+    Add branch | {{ company.get_arrangement_display }}
 {% endblock %}
-{% block page_title %}New consignment branch{% endblock %}
 
-{% block page_subtitle %}
-<p class="mt-0.5 text-xs text-slate-500">
-    Create a physical branch location for branch-level stock tracking.
-</p>
+{% block breadcrumb %}
+    Sales / {{ company.get_arrangement_display }} / {{ company.name }} / Add branch
+{% endblock %}
+
+{% block page_title %}
+    New {{ company.get_arrangement_display|lower }} branch
 {% endblock %}
 
 {% block content %}

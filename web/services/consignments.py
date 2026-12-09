@@ -120,7 +120,8 @@ def record_consignment_delivery(*, branch, product, shelf, backroom, unit_price,
     _consistent_ledger(inventory)
     release = PackRelease.objects.create(
         product=product, branch=branch, company=branch.company,
-        released_to=branch.company.account_holder, purpose='display',
+        released_to=branch.company.account_holder,
+        purpose="sale" if branch.company.arrangement == "wholesale" else "display",
         packs_out=shelf + backroom, billable_packs=0, selling_price=unit_price,
         created_by=user, notes=notes,
     )
@@ -161,20 +162,38 @@ def transfer_to_shelf(*, branch, product, quantity, user):
 
 @transaction.atomic
 def submit_branch_audit(*, branch, user, rows, notes=''):
-    """Capture a snapshot. No ledger, invoice, stock or debt is changed yet."""
-    branch = CompanyBranch.objects.select_for_update().select_related('company').get(pk=branch.pk)
+    """Capture a branch stock snapshot. No stock or debt changes until approval."""
+    branch = (
+        CompanyBranch.objects.select_for_update()
+        .select_related('company')
+        .get(pk=branch.pk)
+    )
+    is_wholesale = branch.company.arrangement == 'wholesale'
+
     _block_pending_audit(branch)
-    inventories = list(ConsignmentInventory.objects.select_for_update()
-                       .filter(branch=branch).select_related('product'))
+
+    inventories = list(
+        ConsignmentInventory.objects.select_for_update()
+        .filter(branch=branch)
+        .select_related('product')
+    )
+
     if not inventories:
         raise ValidationError('This branch has no stock to audit.')
-    by_product = {int(r['product_id']): r for r in rows}
-    if len(by_product) != len(rows) or set(by_product) != {i.product_id for i in inventories}:
+
+    by_product = {int(row['product_id']): row for row in rows}
+
+    if len(by_product) != len(rows) or set(by_product) != {
+        inv.product_id for inv in inventories
+    }:
         raise ValidationError('Audit every SKU at this branch exactly once.')
+
     validated = []
+
     for inv in inventories:
         _consistent_ledger(inv)
         row = by_product[inv.product_id]
+
         try:
             actual_shelf = int(row['actual_shelf'])
             actual_backroom = int(row['actual_backroom'])
@@ -183,20 +202,39 @@ def submit_branch_audit(*, branch, user, rows, notes=''):
             price = Decimal(str(row['selling_price']))
         except (TypeError, ValueError, ArithmeticError):
             raise ValidationError(f'Invalid count or price for {inv.product}.')
+
         delta = calculate_variance(
-            inv.current_shelf_quantity, inv.current_backroom_quantity,
-            actual_shelf, actual_backroom, shrinkage_shelf, shrinkage_backroom,
+            inv.current_shelf_quantity,
+            inv.current_backroom_quantity,
+            actual_shelf,
+            actual_backroom,
+            shrinkage_shelf,
+            shrinkage_backroom,
         )
-        if (delta['sold'] and price <= ZERO) or price < ZERO:
-            raise ValidationError(f'Enter a positive invoice price for {inv.product}.')
-        validated.append((inv, actual_shelf, actual_backroom,
-                          shrinkage_shelf, shrinkage_backroom, price))
+
+        if price < ZERO:
+            raise ValidationError(f'Price cannot be negative for {inv.product}.')
+
+        if not is_wholesale and delta['sold'] and price <= ZERO:
+            raise ValidationError(
+                f'Enter a positive invoice price for {inv.product}.'
+            )
+
+        validated.append((
+            inv, actual_shelf, actual_backroom,
+            shrinkage_shelf, shrinkage_backroom, price,
+        ))
+
     audit = StockAudit.objects.create(
-        company=branch.company, branch=branch, audited_by=user,
-        status='pending_approval', notes=notes,
+        company=branch.company,
+        branch=branch,
+        audited_by=user,
+        status='pending_approval',
+        notes=notes,
     )
+
     for inv, shelf, backroom, shrink_shelf, shrink_backroom, price in validated:
-        StockAuditItem.objects.create(
+        item = StockAuditItem.objects.create(
             audit=audit, product=inv.product,
             expected_shelf=inv.current_shelf_quantity,
             expected_backroom=inv.current_backroom_quantity,
@@ -205,8 +243,113 @@ def submit_branch_audit(*, branch, user, rows, notes=''):
             shrinkage_quantity=shrink_shelf + shrink_backroom,
             selling_price=price,
         )
+
+        if branch.company.arrangement == 'wholesale':
+            StockAuditItem.objects.filter(pk=item.pk).update(
+                calculated_amount_due=ZERO
+            )
+
     return audit
 
+
+def _approve_wholesale_branch_audit(*, audit, branch, items, manager):
+    """
+    Approve a wholesale stock audit.
+    Reconcile physical stock only; never bill or create an invoice.
+    """
+    for item in items:
+        inv = (
+            ConsignmentInventory.objects.select_for_update()
+            .get(branch=branch, product=item.product)
+        )
+
+        _consistent_ledger(inv)
+
+        if (
+            inv.current_shelf_quantity != item.expected_shelf
+            or inv.current_backroom_quantity != item.expected_backroom
+        ):
+            raise ValidationError(
+                f'{item.product}: inventory changed since submission. '
+                'Reject and submit a fresh audit.'
+            )
+
+        delta = calculate_variance(
+            item.expected_shelf,
+            item.expected_backroom,
+            item.actual_shelf,
+            item.actual_backroom,
+            item.shrinkage_shelf,
+            item.shrinkage_backroom,
+        )
+
+        if (
+            item.quantity_sold != delta['sold']
+            or item.shrinkage_quantity != delta['shrinkage']
+        ):
+            raise ValidationError(
+                f'{item.product}: audit quantities were edited after submission. '
+                'Reject and submit a fresh audit.'
+            )
+
+        # Bypass StockAuditItem.save(): it automatically recalculates the amount.
+        StockAuditItem.objects.filter(pk=item.pk).update(
+            calculated_amount_due=ZERO
+        )
+
+        # Record the physical reductions. These are stock movements only.
+        for location, quantity in (
+            ('shelf', delta['sold_shelf']),
+            ('backroom', delta['sold_backroom']),
+        ):
+            if quantity:
+                BranchStockLedger.objects.create(
+                    branch=branch,
+                    product=item.product,
+                    audit=audit,
+                    stock_location=location,
+                    transaction_type='audit_sale',
+                    quantity=-quantity,
+                    created_by=manager,
+                )
+
+        # Record shrinkage without assigning it to a consignment release.
+        for location, quantity in (
+            ('shelf', item.shrinkage_shelf),
+            ('backroom', item.shrinkage_backroom),
+        ):
+            if quantity:
+                BranchStockLedger.objects.create(
+                    branch=branch,
+                    product=item.product,
+                    audit=audit,
+                    stock_location=location,
+                    transaction_type='shrinkage',
+                    quantity=-quantity,
+                    created_by=manager,
+                )
+
+        inv.current_shelf_quantity = item.actual_shelf
+        inv.current_backroom_quantity = item.actual_backroom
+        inv.last_audited_at = timezone.now()
+        inv.save(update_fields=[
+            'current_shelf_quantity',
+            'current_backroom_quantity',
+            'last_audited_at',
+        ])
+
+    audit.status = 'approved'
+    audit.approved_by = manager
+    audit.approved_at = timezone.now()
+    audit.rejection_reason = ''
+    audit.save(update_fields=[
+        'status',
+        'approved_by',
+        'approved_at',
+        'rejection_reason',
+    ])
+
+    return None
 
 @transaction.atomic
 def approve_branch_audit(*, audit_id, manager):
@@ -223,10 +366,33 @@ def approve_branch_audit(*, audit_id, manager):
         raise ValidationError('Only a pending audit can be approved.')
     if audit.branch_id is None:
         raise ValidationError('Legacy company-only audits must be assigned to a branch and reviewed before approval.')
-    branch = CompanyBranch.objects.select_for_update().get(pk=audit.branch_id)
-    items = list(audit.items.select_related('product').order_by('pk'))
+    branch = (
+        CompanyBranch.objects.select_for_update()
+        .select_related('company')
+        .get(pk=audit.branch_id)
+    )
+
+    if branch.company_id != audit.company_id:
+        raise ValidationError(
+            'The audit company does not match the branch company.'
+        )
+
+    items = list(
+        audit.items.select_related('product').order_by('pk')
+    )
+
     if not items:
         raise ValidationError('Cannot approve an empty audit.')
+
+    # IMPORTANT: wholesale must exit before reaching the consignment FIFO code.
+    if branch.company.arrangement == 'wholesale':
+        return _approve_wholesale_branch_audit(
+            audit=audit,
+            branch=branch,
+            items=items,
+            manager=manager,
+        )
+
     total = ZERO
     for item in items:
         inv = ConsignmentInventory.objects.select_for_update().get(branch=branch, product=item.product)

@@ -2,11 +2,12 @@ from decimal import Decimal
 from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
-from pydantic import ValidationError
+from django.core.exceptions import ValidationError
 from ..models import (
     CoffeeStock,
     InternalStockIssueItem,
     PackagedStockAdjustment,
+    PackagedStockReceipt,
     StockMovement,
     PackagedProduct,
     PackagedInventory,
@@ -18,10 +19,128 @@ from ..models import (
     StockStage,
     User,
 )
-
+from django.db.models import (
+    OuterRef,
+    Subquery,
+    Value,
+    IntegerField,
+    ExpressionWrapper,
+    F,
+)
+from django.db.models.functions import Coalesce
 
 ZERO = Decimal("0.00")
 
+
+
+def annotate_packaged_inventory(queryset):
+    """Annotate inventory with database-calculated stock movement totals."""
+
+    produced = (
+        PackagingRunOutput.objects
+        .filter(
+            product_id=OuterRef("product_id"),
+            run__status="completed",
+        )
+        .order_by()
+        .values("product_id")
+        .annotate(total=Sum("packs_produced"))
+        .values("total")[:1]
+    )
+
+    released = (
+        PackRelease.objects
+        .filter(
+            product_id=OuterRef("product_id"),
+            is_stock_transfer=False,
+            is_historical_import=False,
+        )
+        .order_by()
+        .values("product_id")
+        .annotate(total=Sum("packs_out"))
+        .values("total")[:1]
+    )
+
+    returned = (
+        PackReturn.objects
+        .filter(
+            release__product_id=OuterRef("product_id"),
+            status="approved",
+            condition="good",
+        )
+        .order_by()
+        .values("release__product_id")
+        .annotate(total=Sum("packs_returned"))
+        .values("total")[:1]
+    )
+
+    adjusted = (
+        PackagedStockAdjustment.objects
+        .filter(product_id=OuterRef("product_id"))
+        .order_by()
+        .values("product_id")
+        .annotate(total=Sum("quantity_delta"))
+        .values("total")[:1]
+    )
+
+    internally_used = (
+        InternalStockIssueItem.objects
+        .filter(
+            packaged_product_id=OuterRef("product_id"),
+            packs__isnull=False,
+        )
+        .order_by()
+        .values("packaged_product_id")
+        .annotate(total=Sum("packs"))
+        .values("total")[:1]
+    )
+
+    received = (
+        PackagedStockReceipt.objects
+        .filter(product_id=OuterRef("product_id"))
+        .order_by()
+        .values("product_id")
+        .annotate(total=Sum("quantity"))
+        .values("total")[:1]
+    )
+
+    zero = Value(0, output_field=IntegerField())
+    integer = IntegerField()
+
+    return (
+        queryset
+        .annotate(
+            produced_total=Coalesce(
+                Subquery(produced, output_field=integer), zero
+            ),
+            packs_released=Coalesce(
+                Subquery(released, output_field=integer), zero
+            ),
+            packs_returned=Coalesce(
+                Subquery(returned, output_field=integer), zero
+            ),
+            adjusted_total=Coalesce(
+                Subquery(adjusted, output_field=integer), zero
+            ),
+            internally_used_total=Coalesce(
+                Subquery(internally_used, output_field=integer), zero
+            ),
+            received_total=Coalesce(
+                Subquery(received, output_field=integer), zero
+            ),
+        )
+        .annotate(
+            available=ExpressionWrapper(
+                F("produced_total")
+                + F("received_total")
+                - F("packs_released")
+                + F("packs_returned")
+                + F("adjusted_total")
+                - F("internally_used_total"),
+                output_field=integer,
+            )
+        )
+    )
 
 
 def cache_packaged_inventory_totals(inventory):
@@ -75,11 +194,20 @@ def cache_packaged_inventory_totals(inventory):
         .values_list("packaged_product_id", "total")
     )
 
+    received_by_product = dict(
+        PackagedStockReceipt.objects
+        .filter(product_id__in=product_ids)
+        .values("product_id")
+        .annotate(total=Sum("quantity"))
+        .values_list("product_id", "total")
+    )
+
     for item in inventory:
         item._packs_produced_cache = produced_by_product.get(item.product_id, 0) or 0
         item._packs_released_cache = released_by_product.get(item.product_id, 0) or 0
         item._packs_returned_cache = returned_by_product.get(item.product_id, 0) or 0
         item._packs_adjusted_cache = adjusted_by_product.get(item.product_id, 0) or 0
+        item._packs_received_cache = received_by_product.get(item.product_id, 0) or 0
         item._packs_used_internally_cache = internal_issues_by_product.get(item.product_id, 0) or 0
         item._available_cache = (
             item._packs_produced_cache
@@ -87,6 +215,7 @@ def cache_packaged_inventory_totals(inventory):
             + item._packs_returned_cache
             + item._packs_adjusted_cache
             - item._packs_used_internally_cache
+            + item._packs_received_cache
         )
 
     return inventory
@@ -97,10 +226,18 @@ def cache_packaged_inventory_totals(inventory):
 
 
 def _require_packaged_stock_admin(user):
-    if user is None or getattr(user, "role", None) != User.Role.ADMIN:
-        raise ValidationError("Only a System Admin can adjust packaged stock.")
-
-
+    if (
+        user is None
+        or (
+            not getattr(user, "is_superuser", False)
+            and getattr(user, "role", None)
+            not in (User.Role.ADMIN, User.Role.PRODUCTION)
+        )
+    ):
+        raise ValidationError(
+            "Only a System Admin or Production Manager can adjust packaged stock."
+        )
+    
 def _validate_counted_pack_quantity(value):
     if isinstance(value, bool):
         raise ValidationError("Counted stock must be a whole number of packs.")
@@ -143,6 +280,46 @@ def set_packaged_stock_count(*, product, counted_quantity, reason, user):
         quantity_delta=quantity_delta,
         reason=reason,
         adjusted_by=user,
+    )
+
+
+@transaction.atomic
+def receive_packaged_stock(*, product, quantity, user, notes=""):
+    """Record packaged stock received from the store."""
+
+    if not user or not user.is_authenticated:
+        raise ValidationError("A valid receiving user is required.")
+
+    try:
+        quantity = int(quantity)
+    except (TypeError, ValueError):
+        raise ValidationError("Enter a valid receipt quantity.")
+
+    if quantity <= 0:
+        raise ValidationError("Receipt quantity must be greater than zero.")
+
+    notes = (notes or "").strip()
+
+    if len(notes) > 2000:
+        raise ValidationError("Notes cannot exceed 2,000 characters.")
+
+    locked_product = (
+        PackagedProduct.objects
+        .select_for_update()
+        .get(pk=product.pk)
+    )
+
+    if not locked_product.is_active:
+        raise ValidationError("Cannot receive stock for an inactive product.")
+
+    PackagedInventory.objects.get_or_create(product=locked_product)
+
+    return PackagedStockReceipt.objects.create(
+        product=locked_product,
+        quantity=quantity,
+        source="store",
+        received_by=user,
+        notes=notes,
     )
 
 

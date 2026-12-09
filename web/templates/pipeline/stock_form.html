@@ -10,7 +10,7 @@
     <form method="post" novalidate>
         {% csrf_token %}
 
-        <!-- Error Notifications -->
+        <!-- Error Notificationns -->
         {% if form.non_field_errors or form.errors %}
             <div class="mb-4 p-3 rounded-lg bg-rust/10 border border-rust/20 text-xs text-rust space-y-1">
                 <p class="font-bold">Please correct the highlighted form errors before proceeding.</p>

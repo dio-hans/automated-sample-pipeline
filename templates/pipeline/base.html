@@ -88,7 +88,7 @@
         </div>
 
         <!-- PINNED DASHBOARD LINK (STAYS FIXED AT TOP) -->
-        {% if request.user.role == "MANAGER" or request.user.role == "ADMIN" or request.user.role == "ACCOUNTS" or request.user.role == "CASHIER" %}
+        {% if request.user.role == "MANAGER" or request.user.role == "PRODUCTION" or request.user.role == "ADMIN" or request.user.role == "ACCOUNTS" or request.user.role == "CASHIER" %}
         <div class="px-3 pt-3 pb-2 border-b border-white/10 flex-shrink-0">
             <a href="{% url 'dashboard' %}" class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">
                 <i class="fa-solid fa-chart-pie nav-icon"></i>
@@ -104,7 +104,7 @@
     
 >
 
-            {% if request.user.role == "MANAGER" %}
+            {% if request.user.role == "MANAGER" or request.user.role == "PRODUCTION" %}
                 <div>
                     <p class="nav-section-title">Inventory</p>
                    
@@ -134,7 +134,7 @@
                     </div>
             {% endif %}
 
-             {% if request.user.role == "MANAGER" or request.user.role == "ADMIN" %}
+             {% if request.user.role == "MANAGER" or request.user.role == "ADMIN" or request.user.role == "PRODUCTION" %}
                     <p class="nav-section-title">Processing</p>
                     <div class="space-y-0.5">
                         <a href="{% url 'processing_workspace' %}" class="nav-link">
@@ -220,6 +220,18 @@
 
     <div class="space-y-0.5">
 
+         <a
+            href="{% url 'wholesale_list' %}"
+            class="nav-link
+            {% if request.resolver_match.url_name == 'consignment_list' or request.resolver_match.url_name == 'consignment_detail' or request.resolver_match.url_name == 'consignment_branch_detail' %}
+            active
+            {% endif %}"
+        >
+            <i class="fa-solid fa-store nav-icon"></i>
+          <span>wholesale</span>
+
+        </a>
+
         <a
             href="{% url 'consignment_list' %}"
             class="nav-link
@@ -284,7 +296,7 @@
 
             <!-- Internal Stock Navigation Block -->
 
-            {% if request.user.role == "ADMIN" or request.user.role == "CASHIER" or request.user.role == "MANAGER" %}
+            {% if request.user.role == "ADMIN" or request.user.role == "CASHIER" or request.user.role == "MANAGER" or request.user.role == "PRODUCTION" %}
                 <div>
                <div class="sidebar-section">
 

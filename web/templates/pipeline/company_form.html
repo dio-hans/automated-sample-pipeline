@@ -17,10 +17,10 @@
 
 {% block content %}
 <!-- Full height containment block preventing layout overflow -->
-<div class="h-[calc(100vh-120px)] w-full flex items-center justify-center overflow-hidden p-1">
+<div class="min-h-[calc(100vh-120px)] w-full flex items-center justify-center p-3">
     
     <!-- Ultra-compact card container scaled to eliminate vertical space bloat -->
-    <div class="bg-white rounded-2xl shadow-sm border border-[#EBE6DA] p-4 md:p-5 w-full max-w-3xl mx-auto flex flex-col justify-between max-h-full overflow-hidden">
+    <div class="bg-white rounded-2xl shadow-sm border border-[#EBE6DA] p-4 md:p-5 w-full max-w-3xl mx-auto flex flex-col">
         
         <!-- Header Info -->
         <div class="mb-3 flex-shrink-0">
@@ -33,7 +33,7 @@
             <div class="w-full border-b border-gray-100 mt-2"></div>
         </div>
 
-        <form method="post" novalidate class="flex flex-col flex-grow overflow-hidden justify-between">
+        <form method="post" novalidate class="flex flex-col">
             {% csrf_token %}
 
             <!-- Non-field errors block -->
@@ -46,7 +46,7 @@
             {% endif %}
 
             <!-- Clean, Unscrollable 2-Column Field Grid -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-2.5 flex-grow overflow-hidden py-1">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-3 py-2">
                 
                 <!-- Row 1: Company Name (Full Width) -->
                 <div class="md:col-span-2">
@@ -58,6 +58,28 @@
                         <div class="text-[10px] text-rust-dark">{% for error in form.name.errors %}<p>{{ error }}</p>{% endfor %}</div>
                     {% endif %}
                 </div>
+
+
+                                <!-- Company Arrangement -->
+                <div>
+                    <label for="{{ form.arrangement.id_for_label }}"
+                        class="text-[10px] font-bold tracking-wider text-gray-500 uppercase block mb-1">
+                        Company Arrangement <span class="text-red-400">*</span>
+                    </label>
+
+                    <div class="[&>select]:py-1 [&>select]:px-3 [&>select]:text-xs [&>select]:h-8">
+                        {{ form.arrangement }}
+                    </div>
+
+                    {% if form.arrangement.errors %}
+                        <div class="text-[10px] text-rust-dark">
+                            {% for error in form.arrangement.errors %}
+                                <p>{{ error }}</p>
+                            {% endfor %}
+                        </div>
+                    {% endif %}
+                </div>
+
 
                 <!-- Row 2 Left: Pipeline Stage -->
                 <div>
@@ -110,6 +132,7 @@
                     <label for="{{ form.contact_person.id_for_label }}" class="text-[10px] font-bold tracking-wider text-gray-500 uppercase block mb-1">
                         Contact Person
                     </label>
+                    
                     <div class="[&>input]:py-1 [&>input]:px-3 [&>input]:text-xs [&>input]:h-8">{{ form.contact_person }}</div>
                     {% if form.contact_person.errors %}
                         <div class="text-[10px] text-rust-dark">{% for error in form.contact_person.errors %}<p>{{ error }}</p>{% endfor %}</div>

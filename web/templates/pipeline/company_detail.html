@@ -8,16 +8,14 @@
 
 {% block header_action %}
 <div class="flex gap-2">
-    <a href="{% url 'company_update' company.pk %}"
-       class="px-4 py-2 text-sm font-medium rounded-md border border-[#E4DECB] hover:bg-paper-dim">
+   <a href="{% url 'company_update' company.pk %}" class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-100 rounded-md transition shadow-sm">
         Edit
     </a>
-    <a href="{% url 'company_delete' company.pk %}"
-       class="px-4 py-2 text-sm font-medium rounded-md border border-[#E4DECB] text-rust-dark hover:bg-paper-dim">
+    <a href="{% url 'company_delete' company.pk %}" class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-red-600 bg-red-100 hover:bg-red-100 border border-red-100 rounded-md transition shadow-sm">
         Delete
     </a>
 </div>
-{% endblock %}
+{% endblock %}h
 
 {% block content %}
 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -55,6 +53,14 @@
             <p class="eyebrow text-clay">Pipeline stage</p>
             <p class="text-lg mt-1">{{ company.get_pipeline_stage_display }}</p>
         </div>
+
+        <div class="bg-white rounded-lg border p-6">
+    <p class="eyebrow text-clay">Company arrangement</p>
+
+    <p class="text-lg mt-1 font-medium">
+        {{ company.get_arrangement_display|default:"Unassigned" }}
+    </p>
+</div>
 
         <div class="bg-white rounded-lg border p-6">
             <p class="eyebrow text-clay">Samples sent</p>

@@ -412,13 +412,25 @@ def fulfill_request_item(
     # CONSIGNMENT VALIDATION
     # ---------------------------------------------------------
 
+    # ---------------------------------------------------------
+    # BRANCH DELIVERY VALIDATION
+    # ---------------------------------------------------------
+
     release_branch = None
 
-    if request.purpose == "display":
+    is_branch_delivery = (
+        request.purpose == "display"
+        or (
+            request.destination_type == "company"
+            and request.branch_id is not None
+        )
+    )
+
+    if is_branch_delivery:
 
         if not request.branch_id:
             raise ValidationError(
-                "This consignment request has no destination branch."
+                "This branch delivery has no destination branch."
             )
 
         if request.branch.company_id != request.company_id:
@@ -468,7 +480,7 @@ def fulfill_request_item(
     # All new deliveries arrive onto SHELVES first.
     # ---------------------------------------------------------
 
-    if request.purpose == "display":
+    if is_branch_delivery:
 
         branch_inventory, _ = (
             ConsignmentInventory.objects

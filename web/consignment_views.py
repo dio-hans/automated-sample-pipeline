@@ -63,18 +63,29 @@ def _branch(company_pk, branch_pk):
 def _company_releases(company):
     if hasattr(company, 'prefetched_display_releases'):
         return list(company.prefetched_display_releases)
-    return list(PackRelease.objects.filter(company=company, purpose='display')
-                .select_related('branch', 'product')
-                .prefetch_related('settlements', 'payments', 'returns'))
+
+    return list(
+        PackRelease.objects.filter(
+            company=company,
+            purpose__in=('display', 'sale'),
+        )
+        .select_related('branch', 'product')
+        .prefetch_related('settlements', 'payments', 'returns')
+    )
 
 
 def _display_prefetch():
-    return Prefetch('pack_releases', queryset=(
-        PackRelease.objects.filter(purpose='display')
-        .select_related('branch', 'product')
-        .prefetch_related('settlements', 'payments', 'returns')
-    ), to_attr='prefetched_display_releases')
-
+    return Prefetch(
+        'pack_releases',
+        queryset=(
+            PackRelease.objects.filter(
+                purpose__in=('display', 'sale')
+            )
+            .select_related('branch', 'product')
+            .prefetch_related('settlements', 'payments', 'returns')
+        ),
+        to_attr='prefetched_display_releases',
+    )
 
 class ConsigneeCreateView(RoleRequiredMixin, View):
     """
@@ -193,10 +204,7 @@ class ConsignmentListView(RoleRequiredMixin, ListView):
     def get_queryset(self):
         qs = (
             Company.objects
-            .filter(
-                Q(branches__isnull=False)
-                | Q(pack_releases__purpose="display")
-            )
+            .filter(arrangement="consignment")
             .distinct()
             .prefetch_related(
                 "branches__consignment_inventories__product",
@@ -205,9 +213,11 @@ class ConsignmentListView(RoleRequiredMixin, ListView):
             )
             .order_by("name")
         )
+
         term = self.request.GET.get("q", "").strip()
         if term:
             qs = qs.filter(name__icontains=term)
+
         return qs
 
     def get_context_data(self, **kwargs):
@@ -537,7 +547,10 @@ class ConsignmentDetailView(RoleRequiredMixin, DetailView):
             display_outstanding=sum((r.outstanding_balance for r in releases), Decimal('0.00')),
             display_on_hand=sum(r['on_hand'] for r in branch_rows),
             audits=StockAudit.objects.filter(company=company).select_related('branch', 'audited_by').order_by('-audit_date')[:12],
-            legacy_release_count=sum(r.branch_id is None for r in releases),
+            legacy_release_count=sum(
+                r.purpose == 'display' and r.branch_id is None
+                for r in releases
+            ),
             can_edit=_has_role(self.request.user, FIELD_ROLES),
         )
         return ctx
@@ -580,7 +593,10 @@ class ConsignmentBranchDetailView(RoleRequiredMixin, View):
         inventories = list(ConsignmentInventory.objects.filter(branch=branch)
                            .select_related('product__blend', 'product__pack_size')
                            .order_by('product__blend__name', 'product__pack_size__grams'))
-        releases = list(PackRelease.objects.filter(branch=branch, purpose='display')
+        releases = list(PackRelease.objects.filter(
+            branch=branch,
+            purpose__in=('display', 'sale'),
+        )
                         .select_related('product').prefetch_related('settlements', 'payments', 'returns')
                         .order_by('-released_at'))
         return render(request, self.template_name, {
@@ -634,7 +650,7 @@ class ConsignmentBranchReleasesView(RoleRequiredMixin, View):
 
         releases = list(
             PackRelease.objects
-            .filter(branch=branch, purpose='display')
+            .filter(branch=branch, purpose__in=('display', 'sale'))
             .select_related('product')
             .prefetch_related('settlements', 'payments', 'returns')
             .order_by('-released_at')
@@ -723,7 +739,11 @@ class ConsignmentDeliveryView(RoleRequiredMixin, View):
                 ]
                 stock_request = create_stock_request(
                     user=request.user,
-                    purpose="display",
+                    purpose=(
+                        "sale"
+                        if branch.company.arrangement == "wholesale"
+                        else "display"
+                    ),
                     destination_type="company",
                     company=branch.company,
                     branch=branch,
@@ -741,8 +761,9 @@ class ConsignmentDeliveryView(RoleRequiredMixin, View):
                     f"for {branch.branch_name}.",
                 )
                 return redirect(
-                    "stock_request_detail",
-                    pk=stock_request.pk,
+                    "consignment_delivery",
+                    pk=branch.company_id,
+                    branch_pk=branch.pk,
                 )
             except ValidationError as exc:
                 messages.error(
@@ -809,24 +830,49 @@ class ConsignmentAuditView(RoleRequiredMixin, View):
     template_name = 'consignments/consignment_audit.html'
 
     def _page(self, request, branch, error=None):
-        inventories = list(ConsignmentInventory.objects.filter(branch=branch)
-                           .select_related('product__blend', 'product__pack_size')
-                           .order_by('product__blend__name', 'product__pack_size__grams'))
+        inventories = list(
+            ConsignmentInventory.objects.filter(branch=branch)
+            .select_related('product__blend', 'product__pack_size')
+            .order_by('product__blend__name', 'product__pack_size__grams')
+        )
+
+        is_wholesale = branch.company.arrangement == 'wholesale'
+
         for inv in inventories:
-            release = next((r for r in PackRelease.objects.filter(
-                branch=branch, product=inv.product, purpose='display'
-            ).prefetch_related('returns').order_by('released_at', 'pk')
+            if is_wholesale:
+                # Informational reference price only; wholesale audits do not invoice.
+                inv.audit_price = inv.product.selling_price
+                continue
+
+            release = next((
+                r for r in PackRelease.objects.filter(
+                    branch=branch,
+                    product=inv.product,
+                    purpose='display',
+                ).prefetch_related('returns').order_by('released_at', 'pk')
                 if r.packs_out > r.billable_packs + sum(
                     ret.packs_returned for ret in r.returns.all()
                     if ret.status in ('approved', 'pending_approval')
-                )), None)
-            inv.audit_price = release.selling_price if release else inv.product.selling_price
+                )
+            ), None)
+
+            inv.audit_price = (
+                release.selling_price if release
+                else inv.product.selling_price
+            )
+
         return render(request, self.template_name, {
-            'company': branch.company, 'branch': branch, 'inventories': inventories,
-            'pending_audit': StockAudit.objects.filter(branch=branch, status='pending_approval').first(),
+            'company': branch.company,
+            'branch': branch,
+            'inventories': inventories,
+            'is_wholesale': is_wholesale,
+            'pending_audit': StockAudit.objects.filter(
+                branch=branch,
+                status='pending_approval',
+            ).first(),
             'error': error,
         })
-
+    
     def get(self, request, pk, branch_pk):
         return self._page(request, _branch(pk, branch_pk))
 
@@ -856,15 +902,46 @@ class ConsignmentAuditDetailView(RoleRequiredMixin, View):
 
     def get(self, request, pk, branch_pk, audit_pk):
         branch = _branch(pk, branch_pk)
-        audit = get_object_or_404(StockAudit.objects.select_related('audited_by', 'approved_by'),
-                                  pk=audit_pk, branch=branch)
+
+        audit = get_object_or_404(
+            StockAudit.objects.select_related('audited_by', 'approved_by'),
+            pk=audit_pk,
+            branch=branch,
+        )
+
         invoice = ConsignmentInvoice.objects.filter(audit=audit).first()
+
+        # An existing invoice identifies a historical consignment audit,
+        # even if the company's arrangement has since changed.
+        is_wholesale = (
+            branch.company.arrangement == 'wholesale'
+            and invoice is None
+        )
+
+        items = (
+            audit.items
+            .select_related('product__blend', 'product__pack_size')
+            .prefetch_related('consignment_allocations__release')
+            .all()
+        )
+
+        audit_total = (
+            Decimal('0.00')
+            if is_wholesale
+            else sum(
+                (item.calculated_amount_due for item in items),
+                Decimal('0.00'),
+            )
+        )
+
         return render(request, self.template_name, {
-            'company': branch.company, 'branch': branch, 'audit': audit,
-            'items': audit.items.select_related('product__blend', 'product__pack_size')
-                    .prefetch_related('consignment_allocations__release').all(),
+            'company': branch.company,
+            'branch': branch,
+            'audit': audit,
+            'items': items,
             'invoice': invoice,
-            'audit_total': sum((item.calculated_amount_due for item in audit.items.all()), Decimal('0.00')),
+            'audit_total': audit_total,
+            'is_wholesale': is_wholesale,
             'can_manage': _has_role(request.user, MANAGER_ROLES),
         })
 
@@ -873,24 +950,62 @@ class ConsignmentAuditDecisionView(RoleRequiredMixin, View):
     allowed_roles = MANAGER_ROLES
 
     def post(self, request, pk, branch_pk, audit_pk):
-        _branch(pk, branch_pk)
-        audit = get_object_or_404(StockAudit, pk=audit_pk, branch_id=branch_pk)
+        branch = _branch(pk, branch_pk)
+
+        audit = get_object_or_404(
+            StockAudit,
+            pk=audit_pk,
+            branch=branch,
+            company_id=branch.company_id,
+        )
+
         form = AuditDecisionForm(request.POST)
+
         if form.is_valid():
             try:
                 if form.cleaned_data['action'] == 'approve':
-                    invoice = approve_branch_audit(audit_id=audit.pk, manager=request.user)
-                    messages.success(request, f'Audit approved. Invoice {invoice.number} created for UGX {invoice.total_amount:,.0f}.')
+                    invoice = approve_branch_audit(
+                        audit_id=audit.pk,
+                        manager=request.user,
+                    )
+
+                    if invoice is not None:
+                        messages.success(
+                            request,
+                            f'Audit approved. Invoice {invoice.number} '
+                            f'created for UGX {invoice.total_amount:,.0f}.'
+                        )
+                    else:
+                        messages.success(
+                            request,
+                            'Wholesale stock audit approved. Branch stock '
+                            'has been reconciled. No invoice or customer '
+                            'account balance was changed.'
+                        )
+
                 else:
-                    reject_branch_audit(audit_id=audit.pk, manager=request.user,
-                                        reason=form.cleaned_data['reason'])
-                    messages.success(request, 'Audit rejected. Stock remains unchanged.')
+                    reject_branch_audit(
+                        audit_id=audit.pk,
+                        manager=request.user,
+                        reason=form.cleaned_data['reason'],
+                    )
+                    messages.success(
+                        request,
+                        'Audit rejected. Stock remains unchanged.'
+                    )
+
             except ValidationError as exc:
                 messages.error(request, str(exc))
+
         else:
             messages.error(request, 'Invalid audit decision.')
-        return redirect('consignment_audit_detail', pk=pk, branch_pk=branch_pk, audit_pk=audit_pk)
 
+        return redirect(
+            'consignment_audit_detail',
+            pk=pk,
+            branch_pk=branch_pk,
+            audit_pk=audit_pk,
+        )
 
 class ConsignmentInvoiceView(RoleRequiredMixin, DetailView):
     allowed_roles = READ_ROLES
@@ -997,7 +1112,10 @@ class ConsignmentBranchFinancialView(RoleRequiredMixin, View):
     def get(self, request, pk, branch_pk):
         branch = _branch(pk, branch_pk)
         releases = list(
-            PackRelease.objects.filter(branch=branch, purpose='display')
+            PackRelease.objects.filter(
+                branch=branch,
+                purpose__in=('display', 'sale'),
+            )
             .select_related('product', 'company')
             .prefetch_related('payments', 'returns', 'price_adjustments')
             .order_by('-released_at')

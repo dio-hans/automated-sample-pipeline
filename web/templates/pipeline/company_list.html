@@ -6,7 +6,7 @@
 {% endblock %}
 
 {% block breadcrumb %}
-    Pipeline / Companies
+   Companies
 {% endblock %}
 
 {% block page_title %}
@@ -25,14 +25,11 @@
 <div class="space-y-5 mt-4 max-w-[1600px] mx-auto px-1">
     
     <!-- Unified Filter Panel Section Wrap -->
-    {% if report_filters %}
-        <div class="bg-white rounded-2xl shadow-sm border border-[#EBE6DA] p-3 flex flex-wrap items-center gap-2">
              {% include "reports/components/report_filters.html" %}
-        </div>
-    {% endif %}
+   
 
     <!-- Core Table Master Block -->
-    <div class="bg-white rounded-2xl shadow-sm border border-[#EBE6DA] overflow-hidden flex flex-col">
+    <div class="bg-white rounded-2xl shadow-sm border border-[#EBE6DA] overflow-hidden flex flex-col mt-(-5)">
         
         <!-- Header Text Block Area -->
         <div class="p-5 border-b border-gray-100 bg-white">
@@ -55,6 +52,7 @@
                         <th class="px-5 py-3 text-[10px] font-bold tracking-wider text-gray-500 uppercase">Phone Number</th>
                         <th class="px-5 py-3 text-[10px] font-bold tracking-wider text-gray-500 uppercase text-center">Pipeline Stage</th>
                         <th class="px-5 py-3 text-[10px] font-bold tracking-wider text-gray-500 uppercase text-right">Action</th>
+                        <th class="px-5 py-3 text-[10px] font-bold tracking-wider text-gray-500 uppercase text-center">Arrangement</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-50 bg-white">
@@ -107,14 +105,25 @@
                                 <a href="{% url 'company_detail' company.pk %}" class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-gray-600 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-md transition shadow-sm">
                                     View
                                 </a>
-                                <a href="{% url 'company_update' company.pk %}" class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-100 rounded-md transition shadow-sm">
-                                    Edit
-                                </a>
-                                <a href="{% url 'company_delete' company.pk %}" class="inline-flex items-center px-2.5 py-1 text-xs font-medium text-red-600 bg-red-100 hover:bg-red-100 border border-red-100 rounded-md transition shadow-sm">
-                                    Delete
-                                </a>
+                                
                             </div>
                         </td>
+
+                        <td class="px-5 py-3.5 text-center">
+    {% if company.arrangement == "consignment" %}
+        <span class="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-100">
+            Consignment
+        </span>
+    {% elif company.arrangement == "wholesale" %}
+        <span class="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-semibold bg-green-50 text-green-700 border border-green-100">
+            Wholesale
+        </span>
+    {% else %}
+        <span class="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-semibold bg-gray-50 text-gray-600 border border-gray-200">
+            Unassigned
+        </span>
+    {% endif %}
+</td>
                     </tr>
                     {% empty %}
                     <tr>

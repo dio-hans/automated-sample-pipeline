@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from django.contrib.contenttypes.fields import GenericForeignKey
+from django.core.paginator import Paginator
 from .models import CompanyBranch
 from .services.stock_transfers import get_account_stock_summary
 from django import forms
@@ -96,9 +97,11 @@ from .services.followup import (
 from .services.intake import record_intake
 from .services.internal_stock import ZERO, create_internal_stock_issue
 from .services.inventory import (
+    annotate_packaged_inventory,
     cache_packaged_inventory_totals,
     get_stage_inventory,
     get_stock_rows_with_cached_inventory,
+    receive_packaged_stock,
     reset_packaged_stock_to_zero,
     set_packaged_stock_count,
 )
@@ -1384,10 +1387,30 @@ class PackagedInventoryListView(InventoryRoleRequiredMixin, ListView):
         User.Role.PRODUCTION,
     )
 
+    
     def get_queryset(self):
-        return PackagedInventory.objects.select_related(
-            "product__blend", "product__pack_size"
-        ).all()
+        queryset = annotate_packaged_inventory(
+            PackagedInventory.objects.select_related(
+                "product__blend",
+                "product__pack_size",
+            )
+        )
+
+        search = self.request.GET.get("q", "").strip()
+
+        if search:
+            queryset = queryset.filter(
+                Q(product__blend__name__icontains=search)
+                | Q(product__form__icontains=search)
+                | Q(product__pack_size__label__icontains=search)
+            )
+
+        return queryset.order_by(
+            "available",
+            "product__blend__name",
+            "product_id",
+        )
+
 
     def post(self, request, *args, **kwargs):
         # GET access remains available to existing inventory roles, but only an
@@ -1466,24 +1489,34 @@ class PackagedInventoryListView(InventoryRoleRequiredMixin, ListView):
 
         return redirect(request.get_full_path())
 
+    
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        inv = cache_packaged_inventory_totals(ctx["inventory"])
-        inv_sorted = sorted(inv, key=lambda item: item.available)
 
-        ctx["inventory"] = inv_sorted
-        ctx["products"] = [item.product for item in inv_sorted]
-        ctx["total_available"] = sum(item.available for item in inv_sorted)
-        ctx["total_released"] = sum(item.packs_released for item in inv_sorted)
-        ctx["total_returned"] = sum(item.packs_returned for item in inv_sorted)
-
-        existing_inventory_product_ids = PackagedInventory.objects.values_list(
-            "product_id", flat=True
+        # KPIs cover the entire inventory, not just the current page.
+        all_inventory = annotate_packaged_inventory(
+            PackagedInventory.objects.all()
         )
-        ctx["unstocked_products"] = PackagedProduct.objects.filter(
+
+        totals = all_inventory.aggregate(
+            total_available=Sum("available_balance"),
+            total_released=Sum("released_total"),
+            total_returned=Sum("returned_total"),
+        )
+
+        ctx["active_sku_count"] = PackagedProduct.objects.filter(
             is_active=True
-        ).exclude(id__in=existing_inventory_product_ids)
+        ).count()
+
+        ctx["total_available"] = totals["total_available"] or 0
+        ctx["total_released"] = totals["total_released"] or 0
+        ctx["total_returned"] = totals["total_returned"] or 0
+
+        ctx["search_query"] = self.request.GET.get("q", "").strip()
+
         return ctx
+
 
 
 from django.shortcuts import get_object_or_404, redirect
@@ -1571,9 +1604,19 @@ class PackagedProductDetailView(InventoryRoleRequiredMixin, DetailView):
             .order_by("-issued_at")
         )
         
-        ctx["releases"] = PackRelease.objects.filter(
-            product=product
-        ).order_by("-released_at")
+        release_queryset = (
+    PackRelease.objects
+    .filter(product=product)
+    .select_related("product")
+    .prefetch_related("returns")
+    .order_by("-released_at", "-pk")
+)
+
+        release_paginator = Paginator(release_queryset, 50)
+
+        ctx["releases"] = release_paginator.get_page(
+            self.request.GET.get("release_page")
+        )
         
         return ctx
 
@@ -1623,6 +1666,44 @@ class QuickRecordPackagingView(InventoryRoleRequiredMixin, View):
         return redirect("packaged_product_detail", pk=product.pk)
 
 
+@method_decorator(login_required, name="dispatch")
+class ReceivePackagedStockView(InventoryRoleRequiredMixin, View):
+    allowed_roles = (
+        User.Role.MANAGER,
+        User.Role.ADMIN,
+        User.Role.ACCOUNTS,
+        User.Role.PRODUCTION,
+    )
+
+    def post(self, request, pk):
+        product = get_object_or_404(PackagedProduct, pk=pk)
+
+        quantity = request.POST.get("quantity")
+        notes = request.POST.get("notes", "").strip()
+
+        try:
+            receipt = receive_packaged_stock(
+                product=product,
+                quantity=quantity,
+                user=request.user,
+                notes=notes,
+            )
+
+            messages.success(
+                request,
+                f"Successfully received {receipt.quantity} packs of {product} from the store.",
+            )
+
+        except (ValidationError, ValueError) as exc:
+            msg = (
+                "; ".join(exc.messages)
+                if isinstance(exc, ValidationError)
+                else str(exc)
+            )
+            messages.error(request, msg)
+
+        return redirect("packaged_product_detail", pk=product.pk)
+    
 
 @method_decorator(login_required, name='dispatch')
 class PackagedProductCreateView(InventoryRoleRequiredMixin, View):
@@ -2953,7 +3034,7 @@ def record_card_payment(
 
 
 # =========================================================================
-# 🌐 FUNCTION 2: THE WEB WRAPPER (Accepts HTTP Request and URL parameters)
+# FUNCTION 2: THE WEB WRAPPER (Accepts HTTP Request and URL parameters)
 # =========================================================================
 @login_required
 @require_POST

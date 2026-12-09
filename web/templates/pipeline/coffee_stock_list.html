@@ -3,6 +3,16 @@
 
 {% block title %} Coffee Stock | Nonda {% endblock %}
 
+{% block header_action %}
+
+<div>
+            <a href="{% url 'stock_create' %}"
+               class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-rust hover:bg-rust-dark text-white text-xs font-semibold shadow-xs transition">
+                Receive Coffee Batch
+            </a>
+        </div>
+{% endblock%}
+
 {% block content %}
 <div class="space-y-3">
 
@@ -14,12 +24,7 @@
             </div>
             <h1 class="text-base font-bold text-slate-800 leading-tight">Coffee Stock Batches</h1>
         </div>
-        <div>
-            <a href="{% url 'stock_create' %}"
-               class="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-rust hover:bg-rust-dark text-white text-xs font-semibold shadow-xs transition">
-                Receive Coffee Batch
-            </a>
-        </div>
+        
     </div>
 
     <!-- 1. COMPACT KPI SUMMARY CARDS -->
@@ -62,7 +67,6 @@
                 <thead>
                     <tr class="bg-slate-100/80 border-b border-[#E4DECB] text-slate-600 font-semibold uppercase tracking-wider text-[11px]">
                         <th class="px-3 py-2">Date Received</th>
-                        <th class="px-3 py-2">Batch #</th>
                         <th class="px-3 py-2">Variety</th>
                         <th class="px-3 py-2 text-right">Green (Kg)</th>
                         <th class="px-3 py-2 text-right">Roasted (Kg)</th>
@@ -76,11 +80,10 @@
                     {% for stock in stocks %}
                     <tr class="hover:bg-slate-50/80 transition">
                         <td class="px-3 py-2 text-slate-400 font-medium whitespace-nowrap">{{ stock.created_at|date:"d M Y, H:i" }}</td>
-                        <td class="px-3 py-2 font-mono font-bold text-rust">
-                            <a href="{% url 'stock_detail' stock.pk %}" class="hover:underline">{{ stock.batch_number }}</a>
-                        </td>
-                        <td class="px-3 py-2 font-semibold text-slate-800">{{ stock.variety.name }}</td>
                         
+                        <a href="{% url 'stock_detail' stock.pk %}">
+                        <td class="px-3 py-2 font-semibold text-slate-800">{{ stock.variety.name }}</td>
+                        </a>
                         <td class="px-3 py-2 text-right font-medium text-slate-500">{{ stock.quantity_green|floatformat:1 }}</td>
                         <td class="px-3 py-2 text-right font-medium text-slate-500">{{ stock.quantity_roasted|floatformat:1 }}</td>
                         <td class="px-3 py-2 text-right font-medium text-slate-500">{{ stock.quantity_ground|floatformat:1 }}</td>

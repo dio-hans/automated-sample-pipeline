@@ -3,7 +3,13 @@
 {% block title %}Request Delivery | Nonda{% endblock %}
 
 {% block breadcrumb %}
-Sales / Consignments / {{ company.name }} / {{ branch.branch_name }} / Delivery
+    Sales /
+    {% if company.arrangement == "wholesale" %}
+        Wholesale
+    {% else %}
+        Consignments
+    {% endif %}
+    / {{ company.name }} / {{ branch.branch_name }} / Delivery
 {% endblock %}
 
 {% block page_title %}
@@ -37,12 +43,16 @@ Request Branch Delivery
     <!-- DESTINATION INFORMATION -->
     <section class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
         <h2 class="text-[11px] font-bold uppercase tracking-wider text-slate-700 border-b border-slate-100 pb-1.5 mb-2.5">
-            1. Consignment Destination
+            1. Delivery Destination
         </h2>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
                 <p class="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                    Consignee
+                   {% if company.arrangement == "wholesale" %}
+                        Company
+                    {% else %}
+                        Consignee
+                    {% endif %}
                 </p>
                 <p class="mt-0.5 text-xs font-semibold text-slate-800">
                     {{ company.name }}

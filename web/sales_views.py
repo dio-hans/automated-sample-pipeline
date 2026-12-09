@@ -99,7 +99,7 @@ from decimal import Decimal, InvalidOperation
 from django.views.generic import TemplateView
 
 class InventoryDashboardView(RoleRequiredMixin, TemplateView):
-    allowed_roles = (User.Role.MANAGER, User.Role.ADMIN, User.Role.ACCOUNTS)
+    allowed_roles = (User.Role.MANAGER, User.Role.ADMIN, User.Role.ACCOUNTS, User.Role.PRODUCTION)
     template_name = "pipeline/inventory_dashboard.html"
 
     def get_context_data(self, **kwargs):
